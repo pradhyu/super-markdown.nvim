@@ -13,6 +13,7 @@ local folds = require("super-markdown.folds")
 local spec = require("super-markdown.spec")
 local llm = require("super-markdown.llm")
 local preview_pane = require("super-markdown.preview_pane")
+local web_preview = require("super-markdown.web_preview")
 local focus = require("super-markdown.focus")
 local spec_diff = require("super-markdown.spec.diff")
 local spec_nav = require("super-markdown.spec.navigation")
@@ -168,6 +169,8 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.eyeball, M.eyeball, "Open Agent Spec Eyeballer & Scorecard HUD")
   bmap("n", km.toggle_zen, M.zen, "Toggle Reading Focus Zoom (Maximize Buffer Width)")
   bmap("n", km.preview_pane, M.preview_pane, "Toggle Live Read-Only Side Preview Pane")
+  bmap("n", km.web_preview, M.web_preview, "Open Live Browser Preview (Mermaid.js + Diff)")
+  bmap("n", km.open_vscode, M.open_vscode, "Open Current Markdown File in VS Code")
   bmap("n", km.toggle_editor, M.toggle_editor, "Toggle Edit Mode Split Visibility (Hide/Show Editor)")
   bmap("n", km.reader_mode, M.reader_mode, "Enter Reader Mode (Hide Editor + Open Preview & TOC Sidebar)")
   bmap("n", km.auto_refresh, M.auto_refresh, "Toggle Interval Auto-Refresh (Disk / Visual / Preview / Sidebar)")
@@ -200,7 +203,9 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.llm_review, M.llm_review, "Generate LLM Spec Review Prompt")
   bmap("n", km.run_block, M.run_block, "Execute Code Block Inline")
   bmap("n", km.diff_toggle, M.diff_toggle, "Toggle Git Spec Change Highlights")
-  bmap("n", km.diff_dashboard, M.diff_dashboard, "Open Agent Spec Changes Eyeballer HUD")
+  bmap("n", km.diff_dashboard, M.diff_dashboard, "Open Agent Spec Changes & Review HUD")
+  bmap("n", km.diff_split, M.diff_split, "Toggle Rendered Side-by-Side Git Diff")
+  bmap("n", km.diff_inline, M.diff_inline_toggle, "Toggle Inline Previous/Deleted Ghost Lines")
   bmap("n", km.next_change, M.next_change, "Jump to Next Changed Line")
   bmap("n", km.prev_change, M.prev_change, "Jump to Previous Changed Line")
   bmap("n", km.next_requirement, M.next_requirement, "Jump to Next Requirement (REQ-*/AC-*)")
@@ -316,6 +321,10 @@ end
 -- Public API
 M.toggle = render.toggle
 M.preview_pane = preview_pane.toggle
+M.web_preview = web_preview.start
+M.web_preview_stop = web_preview.stop
+M.web_preview_toggle = web_preview.toggle
+M.open_vscode = web_preview.open_in_vscode
 M.preview_open = preview_pane.open
 M.preview_close = preview_pane.close
 M.preview_sync = preview_pane.set_sync
@@ -370,6 +379,9 @@ M.diff_toggle = spec_diff.toggle
 M.diff_render = spec_diff.render
 M.diff_clear = spec_diff.clear
 M.diff_dashboard = spec_diff.open_diff_dashboard
+M.diff_split = spec_diff.open_diff_split
+M.diff_split_close = spec_diff.close_diff_split
+M.diff_inline_toggle = spec_diff.toggle_inline_deleted
 M.next_change = spec_nav.jump_next_change
 M.prev_change = spec_nav.jump_prev_change
 M.next_requirement = spec_nav.jump_next_requirement

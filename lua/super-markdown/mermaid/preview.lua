@@ -10,8 +10,103 @@ local preview_win = nil
 local preview_buf = nil
 local NS_ID = vim.api.nvim_create_namespace("super_markdown_mermaid_popup")
 
-local function is_kitty_terminal()
-  return vim.env.KITTY_PID ~= nil or (vim.env.TERM and vim.env.TERM:find("kitty") ~= nil)
+local function is_wsl()
+  return vim.fn.has("wsl") == 1 or vim.env.WSL_DISTRO_NAME ~= nil or vim.env.WSL_INTEROP ~= nil
+end
+
+--- Detect whether the active terminal supports native inline graphics (WezTerm Windows/WSL, Kitty, Ghostty)
+--- @return string|nil terminal_type ("wezterm" | "kitty" | "ghostty" | nil)
+function M.detect_graphics_terminal()
+  if vim.env.WEZTERM_EXECUTABLE ~= nil
+    or vim.env.WEZTERM_PANE ~= nil
+    or vim.env.TERM_PROGRAM == "WezTerm" then
+    return "wezterm"
+  end
+  if vim.env.KITTY_PID ~= nil
+    or (vim.env.TERM and vim.env.TERM:find("kitty") ~= nil) then
+    return "kitty"
+  end
+  if vim.env.GHOSTTY_RESOURCES_DIR ~= nil
+    or vim.env.TERM_PROGRAM == "ghostty"
+    or (vim.env.TERM and vim.env.TERM:find("ghostty") ~= nil) then
+    return "ghostty"
+  end
+  return nil
+end
+
+--- Build the image display command for the detected graphics terminal (supports WezTerm Windows & WSL, Kitty, Ghostty)
+--- @param png_path string
+--- @param width number
+--- @param height number
+--- @param term_type? string
+--- @return string[]|nil cmd
+function M.build_image_cmd(png_path, width, height, term_type)
+  term_type = term_type or M.detect_graphics_terminal()
+  local w = math.max(20, width - 4)
+  local h = math.max(10, height - 4)
+
+  if term_type == "wezterm" then
+    local wez_bin = nil
+    for _, candidate in ipairs({ "wezterm", "wezterm.exe" }) do
+      if vim.fn.executable(candidate) == 1 then
+        wez_bin = candidate
+        break
+      end
+    end
+    if wez_bin then
+      local target = png_path
+      if is_wsl() and wez_bin:match("%.exe$") and vim.fn.executable("wslpath") == 1 then
+        local win_path = vim.fn.system({ "wslpath", "-w", png_path }):gsub("%s+$", "")
+        if vim.v.shell_error == 0 and win_path ~= "" then
+          target = win_path
+        end
+      end
+      return {
+        wez_bin,
+        "imgcat",
+        "--width", tostring(w),
+        "--height", tostring(h),
+        "--position", "0,0",
+        target,
+      }
+    end
+  end
+
+  if term_type == "kitty" and vim.fn.executable("kitty") == 1 then
+    local place_arg = string.format("%dx%d@0x0", w, h)
+    return {
+      "kitty",
+      "+kitten",
+      "icat",
+      "--transfer-mode=stream",
+      "--place=" .. place_arg,
+      "--align=center",
+      png_path,
+    }
+  end
+
+  -- Universal fallback for WezTerm (WSL without wezterm.exe in PATH) or Ghostty via Python/shell OSC 1337 or Kitty APC
+  if term_type == "wezterm" or term_type == "ghostty" or term_type == "kitty" then
+    if vim.fn.executable("python3") == 1 then
+      local py_script
+      if term_type == "wezterm" then
+        -- WezTerm natively renders iTerm2 OSC 1337 inline images (works seamlessly across WSL/Windows)
+        py_script = string.format(
+          "import base64,sys; d=open(sys.argv[1],'rb').read(); b=base64.b64encode(d).decode(); sys.stdout.write(f'\\033]1337;File=inline=1;size={len(d)};width=%d;height=%d;preserveAspectRatio=1:{b}\\007'); sys.stdout.flush()",
+          w, h
+        )
+      else
+        -- Kitty Graphics Protocol (Kitty / Ghostty)
+        py_script = string.format(
+          "import base64,sys; d=base64.b64encode(open(sys.argv[1],'rb').read()).decode(); cs=[d[i:i+4096] for i in range(0,len(d),4096)]; [sys.stdout.write(f'\\033_G'+(f'a=T,f=100,c=%d,r=%d,' if i==0 else '')+f'm={1 if i<len(cs)-1 else 0};{c}\\033\\\\') for i,c in enumerate(cs)]; sys.stdout.flush()",
+          w, h
+        )
+      end
+      return { "python3", "-c", py_script, png_path }
+    end
+  end
+
+  return nil
 end
 
 function M.close()
@@ -83,7 +178,7 @@ function M.open(mermaid_code)
     border = p_opts.border or "rounded",
     title = string.format(" 󰡷 Mermaid Diagram Preview (%s) ", current_renderer),
     title_pos = "center",
-    footer = " [q/<Esc>] Close | [t] Termaid/Internal | [s] Side Pane | [a] Toggle ASCII/Image | [o] Open External | [r] Recompile ",
+    footer = " [q/<Esc>] Close | [a] Image/ASCII | [t] Termaid/Internal | [w] Browser | [v] VS Code | [o] External ",
     footer_pos = "center",
   })
 
@@ -142,6 +237,16 @@ function M.open(mermaid_code)
     set_keymap("s", function()
       M.close()
       require("super-markdown.preview_pane").open()
+    end)
+
+    set_keymap("w", function()
+      M.close()
+      require("super-markdown.web_preview").start()
+    end)
+
+    set_keymap("v", function()
+      M.close()
+      require("super-markdown.web_preview").open_in_vscode()
     end)
 
     set_keymap("a", function()
@@ -207,8 +312,11 @@ function M.open(mermaid_code)
   latest_result = render_current_ascii()
   M._show_ascii(latest_result, bind_keys)
 
-  -- Only pre-compile external PNG if user explicitly configured backend == "kitty"
-  if config.options.mermaid.backend == "kitty" and is_kitty_terminal() then
+  -- Auto-compile crisp PNG when running in a supported graphics terminal (WezTerm Windows/WSL, Kitty, Ghostty)
+  local backend = config.options.mermaid.backend or "auto"
+  local gfx_term = M.detect_graphics_terminal()
+  local want_graphics = (backend == "kitty" or backend == "wezterm" or backend == "graphics" or backend == "auto")
+  if want_graphics and gfx_term then
     compiler.compile(mermaid_code, function(_, result)
       if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
         return
@@ -276,7 +384,9 @@ end
 
 function M._show_image(result, width, height, bind_keys, fallback_fn)
   if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then return end
-  if not (result and result.png and is_kitty_terminal() and vim.fn.executable("kitty") == 1) then
+  local gfx_term = M.detect_graphics_terminal()
+  local cmd = (result and result.png and gfx_term) and M.build_image_cmd(result.png, width, height, gfx_term) or nil
+  if not cmd then
     if fallback_fn then fallback_fn() end
     return
   end
@@ -287,18 +397,6 @@ function M._show_image(result, width, height, bind_keys, fallback_fn)
   vim.api.nvim_win_set_buf(preview_win, term_buf)
   preview_buf = term_buf
   bind_keys(term_buf)
-
-  -- Pass explicit --place so kitty icat works inside Neovim's pty without pixel-size ioctl errors
-  local place_arg = string.format("%dx%d@0x0", math.max(20, width - 4), math.max(10, height - 4))
-  local cmd = {
-    "kitty",
-    "+kitten",
-    "icat",
-    "--transfer-mode=stream",
-    "--place=" .. place_arg,
-    "--align=center",
-    result.png,
-  }
 
   local ok = pcall(vim.fn.jobstart, cmd, {
     term = true,

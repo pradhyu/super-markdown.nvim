@@ -37,9 +37,18 @@ function M.compile(mermaid_code, callback)
     mmd_file:close()
   end
 
-  -- Check if local mmdc is available
-  if vim.fn.executable("mmdc") == 1 then
-    vim.system({ "mmdc", "-i", mmd_path, "-o", png_path, "-b", "transparent" }, {}, function(obj)
+  -- Check if local mmdc is available (Linux/macOS/WSL/Windows)
+  local mmdc_bin = nil
+  for _, candidate in ipairs({ "mmdc", "mmdc.cmd", "mmdc.exe" }) do
+    if vim.fn.executable(candidate) == 1 then
+      mmdc_bin = candidate
+      break
+    end
+  end
+
+  if mmdc_bin then
+    local theme = config.options.mermaid.theme or "dark"
+    vim.system({ mmdc_bin, "-i", mmd_path, "-o", png_path, "-b", "transparent", "-t", theme, "-s", "2" }, {}, function(obj)
       vim.schedule(function()
         if obj.code == 0 and vim.fn.filereadable(png_path) == 1 then
           callback(nil, {
@@ -100,9 +109,18 @@ function M.compile_via_api(mermaid_code, hash, svg_path, png_path, callback)
         return
       end
 
-      -- If ImageMagick `magick` is available, convert SVG to PNG
-      if vim.fn.executable("magick") == 1 then
-        vim.system({ "magick", "-background", "none", svg_path, png_path }, {}, function(conv_obj)
+      -- Convert SVG to HiDPI PNG: prefer rsvg-convert (crispest SVG text), fallback to ImageMagick
+      local conv_cmd = nil
+      if vim.fn.executable("rsvg-convert") == 1 then
+        conv_cmd = { "rsvg-convert", "-z", "2", "-f", "png", "-o", png_path, svg_path }
+      elseif vim.fn.executable("magick") == 1 then
+        conv_cmd = { "magick", "-density", "192", "-background", "none", svg_path, png_path }
+      elseif vim.fn.executable("magick.exe") == 1 then
+        conv_cmd = { "magick.exe", "-density", "192", "-background", "none", svg_path, png_path }
+      end
+
+      if conv_cmd then
+        vim.system(conv_cmd, {}, function(conv_obj)
           vim.schedule(function()
             local success = (conv_obj.code == 0 and vim.fn.getfsize(png_path) > 0)
             if success then

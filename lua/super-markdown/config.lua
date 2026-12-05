@@ -176,7 +176,7 @@ M.defaults = {
       ascii = false, -- use ASCII characters instead of Unicode box-drawing
       theme = nil, -- optional rich color theme
     },
-    backend = "auto", -- "auto" (kitty/icat or ascii), "kitty", "ascii", "browser"
+    backend = "auto", -- "auto" (wezterm/kitty/ghostty graphics or ascii), "wezterm", "kitty", "graphics", "ascii", "browser"
     api_url = "https://mermaid.ink/svg/",
     theme = "neutral", -- "neutral" (subtle & muted), "dark", "default", "forest"
     cache_dir = vim.fn.stdpath("cache") .. "/super_markdown/mermaid",
@@ -244,6 +244,20 @@ M.defaults = {
     auto_lint = false,     -- automatically publish spec lint diagnostics on BufWritePost
   },
 
+  -- Git Diff Visualization (human-friendly AI change review)
+  diff = {
+    base_ref = "HEAD",           -- default git ref to diff against (e.g. "HEAD", "main", "HEAD~1")
+    line_highlights = true,      -- subtle colorscheme-blended green/amber/red line backgrounds
+    word_diff = true,            -- highlight exact changed words inside modified prose lines
+    show_inline_deleted = true,  -- show previous/deleted lines inline as tinted ghost virtual lines
+    max_ghost_lines = 12,        -- max ghost lines rendered inline per hunk before collapsing
+  },
+
+  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in browser, ideal for Windows Terminal / WSL)
+  web_preview = {
+    port = 0,                    -- 0 = auto-pick available localhost port
+  },
+
   -- Focus Mode (Spotlight active block, dim others)
   focus = {
     enabled = false,       -- enable on startup (disabled by default)
@@ -279,6 +293,8 @@ M.defaults = {
     eyeball = "<leader>mE",
     toggle_zen = "<leader>mz",
     preview_pane = "<leader>mv",
+    web_preview = "<leader>mW",
+    open_vscode = "<leader>mC",
     toggle_editor = "<leader>me",
     reader_mode = "<leader>mV",
     auto_refresh = "<leader>ma",
@@ -308,6 +324,8 @@ M.defaults = {
     run_block = "<leader>mR",
     diff_toggle = "<leader>md",
     diff_dashboard = "<leader>mdc",
+    diff_split = "<leader>mds",
+    diff_inline = "<leader>mdi",
     next_change = "]c",
     prev_change = "[c",
     next_requirement = "]r",

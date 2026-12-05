@@ -254,7 +254,7 @@ local function frame_diagram(lines, title, opts)
     max_w = math.max(max_w, math.min(opts.max_width - 4, max_w))
   end
 
-  local header_bar = "┌─ " .. title .. " " .. string.rep("─", math.max(0, max_w - str_width(title) - 4)) .. "┐"
+  local header_bar = "┌─ " .. title .. " " .. string.rep("─", math.max(0, max_w - str_width(title) - 3)) .. "┐"
   local footer_bar = "└" .. string.rep("─", max_w) .. "┘"
   local empty_line = "│" .. string.rep(" ", max_w) .. "│"
 
@@ -426,8 +426,19 @@ local function render_sequence(code, opts)
       local base_w = math.max(8, math.floor(avail_boxes / n_p))
       for i, _ in ipairs(participants) do
         col_widths[i] = math.min(col_widths[i], base_w)
-        disp_names[i] = truncate_str(disp_names[i], math.max(4, col_widths[i] - 2))
       end
+    end
+  end
+
+  -- Word-wrap participant names across up to 2 lines so labels stay readable instead of crushing with '…'
+  local disp_lines = {}
+  local max_header_lines = 1
+  for i = 1, n_p do
+    local inner_w = math.max(4, col_widths[i] - 2)
+    local wrapped = wrap_label_lines({ disp_names[i] }, inner_w, 2)
+    disp_lines[i] = wrapped
+    if #wrapped > max_header_lines then
+      max_header_lines = #wrapped
     end
   end
 
@@ -478,19 +489,29 @@ local function render_sequence(code, opts)
     return (table.concat(row_out):gsub("%s+$", ""))
   end
 
-  local h_top_parts, h_mid_parts, h_bot_parts, f_top_parts = {}, {}, {}, {}
+  local h_top_parts, h_bot_parts, f_top_parts = {}, {}, {}
+  local h_mid_rows = {}
+  for r = 1, max_header_lines do
+    h_mid_rows[r] = {}
+  end
   for i = 1, n_p do
     local w = col_widths[i]
     local half = math.floor(w / 2)
     local r_len = math.max(0, w - 2 - half)
     table.insert(h_top_parts, "╭" .. string.rep("─", w - 2) .. "╮")
-    table.insert(h_mid_parts, "│" .. pad_str(disp_names[i], w - 2, "center") .. "│")
+    for r = 1, max_header_lines do
+      local txt = (disp_lines[i] and disp_lines[i][r]) or ""
+      table.insert(h_mid_rows[r], "│" .. pad_str(txt, w - 2, "center") .. "│")
+    end
     table.insert(h_bot_parts, "╰" .. string.rep("─", math.max(0, half - 1)) .. "┬" .. string.rep("─", r_len) .. "╯")
     table.insert(f_top_parts, "╭" .. string.rep("─", math.max(0, half - 1)) .. "┴" .. string.rep("─", r_len) .. "╮")
   end
 
   local h_top = table.concat(h_top_parts, col_gap)
-  local h_mid = table.concat(h_mid_parts, col_gap)
+  local h_mids = {}
+  for r = 1, max_header_lines do
+    table.insert(h_mids, table.concat(h_mid_rows[r], col_gap))
+  end
   local h_bot = table.concat(h_bot_parts, col_gap)
   local f_top = table.concat(f_top_parts, col_gap)
   local f_bot = table.concat(
@@ -500,7 +521,12 @@ local function render_sequence(code, opts)
     col_gap
   )
 
-  local out = { h_top, h_mid, h_bot, render_grid_row() }
+  local out = { h_top }
+  for _, hm in ipairs(h_mids) do
+    table.insert(out, hm)
+  end
+  table.insert(out, h_bot)
+  table.insert(out, render_grid_row())
 
   for _, m in ipairs(messages) do
     if m.note then
@@ -518,11 +544,23 @@ local function render_sequence(code, opts)
       table.insert(out, render_grid_row(target_col, note_str))
       table.insert(out, render_grid_row())
     elseif m.block then
-      local blk_str = "┈ [" .. m.block .. "] ┈"
-      if max_width and max_width > 14 then
-        blk_str = truncate_str(blk_str, max_width - 4)
+      local span_start = math.max(0, centers[1] - 2)
+      local span_end = math.min(total_grid_w - 1, centers[n_p] + 2)
+      local blk_w = math.max(16, span_end - span_start + 1)
+      local raw_blk = vim.trim(m.block)
+      local blk_line
+      if raw_blk == "end" then
+        blk_line = "╰" .. string.rep("┈", math.max(2, blk_w - 2)) .. "╯"
+      elseif raw_blk:match("^else") then
+        local tag = " " .. raw_blk .. " "
+        local rem = math.max(2, blk_w - str_width(tag) - 3)
+        blk_line = "├┈" .. tag .. string.rep("┈", rem) .. "┤"
+      else
+        local tag = " [" .. raw_blk .. "] "
+        local rem = math.max(2, blk_w - str_width(tag) - 3)
+        blk_line = "╭┈" .. tag .. string.rep("┈", rem) .. "╮"
       end
-      table.insert(out, render_grid_row(math.max(0, centers[1] - 1), blk_str))
+      table.insert(out, render_grid_row(span_start, blk_line))
       table.insert(out, render_grid_row())
     else
       local from_idx = p_lookup[m.from]
@@ -563,7 +601,9 @@ local function render_sequence(code, opts)
   end
 
   table.insert(out, f_top)
-  table.insert(out, h_mid)
+  for _, hm in ipairs(h_mids) do
+    table.insert(out, hm)
+  end
   table.insert(out, f_bot)
 
   return frame_diagram(out, "󰡷 Mermaid Sequence Diagram (Live)", opts)
@@ -1456,6 +1496,55 @@ local function render_flowchart(code, opts, custom_title)
     end
   end
 
+  -- Coalesce interleaved parallel subgraphs: if rows of Subgraph A and Subgraph B alternate
+  -- across ranks without cross-subgraph edges between them, keep each subgraph contiguous
+  -- so it renders as ONE intact box instead of shattering into repeated fragments.
+  if #subgraphs > 1 and #visual_rows > 2 then
+    local sg_first_idx = {}
+    local sg_counts = {}
+    for idx, vr in ipairs(visual_rows) do
+      if vr.subgraph then
+        if not sg_first_idx[vr.subgraph] then
+          sg_first_idx[vr.subgraph] = idx
+        end
+        sg_counts[vr.subgraph] = (sg_counts[vr.subgraph] or 0) + 1
+      end
+    end
+
+    -- Detect if any subgraph is fragmented (appears non-contiguously)
+    local is_fragmented = false
+    local seen_closed = {}
+    local cur_sg = nil
+    for _, vr in ipairs(visual_rows) do
+      if vr.subgraph ~= cur_sg then
+        if cur_sg then seen_closed[cur_sg] = true end
+        cur_sg = vr.subgraph
+        if cur_sg and seen_closed[cur_sg] then
+          is_fragmented = true
+          break
+        end
+      end
+    end
+
+    if is_fragmented then
+      local grouped = {}
+      local emitted_sg = {}
+      for idx, vr in ipairs(visual_rows) do
+        if not vr.subgraph then
+          table.insert(grouped, vr)
+        elseif not emitted_sg[vr.subgraph] then
+          emitted_sg[vr.subgraph] = true
+          for j = idx, #visual_rows do
+            if visual_rows[j].subgraph == vr.subgraph then
+              table.insert(grouped, visual_rows[j])
+            end
+          end
+        end
+      end
+      visual_rows = grouped
+    end
+  end
+
   -- Size each node box according to how many columns share its visual row
   local boxes = {}
   local row_gaps = {}
@@ -1469,13 +1558,14 @@ local function render_flowchart(code, opts, custom_title)
     end
   end
 
-  -- Pre-compute rendered rows and align single-node rows with multi-node centers
+  -- Pre-compute rendered rows and align ALL single-node rows to the diagram's central spine
+  -- (prevents ugly crooked dog-leg elbows on linear chains!)
   local rendered_rows = {}
   local max_row_center = 0
   for idx, vrow in ipairs(visual_rows) do
     local rr = render_box_row(vrow.ids, boxes, row_gaps[idx], nil)
     rendered_rows[idx] = rr
-    if #vrow.ids > 1 and rr.center_mid > max_row_center then
+    if rr.center_mid > max_row_center then
       max_row_center = rr.center_mid
     end
   end
@@ -1488,6 +1578,29 @@ local function render_flowchart(code, opts, custom_title)
     end
   end
 
+  -- Compute consistent box width for each contiguous subgraph block
+  local sg_block_width = {}
+  local bi = 1
+  while bi <= #visual_rows do
+    local sg = visual_rows[bi].subgraph
+    if sg then
+      local bj = bi
+      local max_w_in_sg = 36
+      while bj <= #visual_rows and visual_rows[bj].subgraph == sg do
+        local rw = rendered_rows[bj] and rendered_rows[bj].total_width or 36
+        if rw > max_w_in_sg then max_w_in_sg = rw end
+        bj = bj + 1
+      end
+      max_w_in_sg = math.min(avail_w, max_w_in_sg + 2)
+      for k = bi, bj - 1 do
+        sg_block_width[k] = max_w_in_sg
+      end
+      bi = bj
+    else
+      bi = bi + 1
+    end
+  end
+
   local out = {}
   local active_sg = nil
 
@@ -1497,9 +1610,9 @@ local function render_flowchart(code, opts, custom_title)
     -- Subgraph header banner when entering a new subgraph
     if vrow.subgraph and vrow.subgraph ~= active_sg then
       active_sg = vrow.subgraph
-      local sg_w = math.max(36, math.min(avail_w, rr.total_width))
+      local sg_w = sg_block_width[v_idx] or math.max(36, math.min(avail_w, rr.total_width))
       local sg_lbl = " 󰉋 " .. active_sg .. " "
-      local sg_dashes = string.rep("┈", math.max(6, sg_w - str_width(sg_lbl) - 4))
+      local sg_dashes = string.rep("┈", math.max(4, sg_w - str_width(sg_lbl) - 4))
       table.insert(out, "  ╭┈┈" .. sg_lbl .. sg_dashes .. "╮")
     end
 
@@ -1545,7 +1658,7 @@ local function render_flowchart(code, opts, custom_title)
 
     -- Close current subgraph before inter-subgraph connectors if next row belongs to a different subgraph
     if active_sg ~= nil and (not next_vrow or next_vrow.subgraph ~= active_sg) then
-      local sg_w = math.max(36, math.min(avail_w, rr.total_width))
+      local sg_w = sg_block_width[v_idx] or math.max(36, math.min(avail_w, rr.total_width))
       table.insert(out, "  ╰" .. string.rep("┈", math.max(24, sg_w - 2)) .. "╯")
       active_sg = nil
     end

@@ -19,6 +19,22 @@ local function get_bg(name, fallback)
   return to_hex(hl.bg) or fallback
 end
 
+--- Blend two #rrggbb hex colors: alpha in [0, 1] weights fg over bg
+local function blend_hex(fg_hex, bg_hex, alpha)
+  if not fg_hex or not bg_hex then
+    return bg_hex or fg_hex
+  end
+  local fr, fg, fb = tonumber(fg_hex:sub(2, 3), 16), tonumber(fg_hex:sub(4, 5), 16), tonumber(fg_hex:sub(6, 7), 16)
+  local br, bg, bb = tonumber(bg_hex:sub(2, 3), 16), tonumber(bg_hex:sub(4, 5), 16), tonumber(bg_hex:sub(6, 7), 16)
+  if not (fr and fg and fb and br and bg and bb) then
+    return bg_hex
+  end
+  local r = math.floor(fr * alpha + br * (1 - alpha) + 0.5)
+  local g = math.floor(fg * alpha + bg * (1 - alpha) + 0.5)
+  local b = math.floor(fb * alpha + bb * (1 - alpha) + 0.5)
+  return string.format("#%02x%02x%02x", math.min(255, math.max(0, r)), math.min(255, math.max(0, g)), math.min(255, math.max(0, b)))
+end
+
 function M.setup()
   local set_hl = function(name, opts)
     vim.api.nvim_set_hl(0, name, opts)
@@ -208,6 +224,29 @@ function M.setup()
   set_hl("SuperMarkdownReviewDiffAdd", { fg = str_fg, bold = true })
   set_hl("SuperMarkdownReviewDiffMod", { fg = const_fg, bold = true })
   set_hl("SuperMarkdownReviewDiffDel", { fg = spec_fg, bold = true })
+
+  -- Rich Git Diff Color Coding (colorscheme-blended tints for Markdown prose & specs)
+  local diff_add_fg = get_fg("DiagnosticOk", str_fg)
+  local diff_mod_fg = get_fg("DiagnosticWarn", const_fg)
+  local diff_del_fg = get_fg("DiagnosticError", spec_fg)
+
+  local line_alpha = is_dark and 0.16 or 0.12
+  local word_alpha = is_dark and 0.34 or 0.26
+
+  set_hl("SuperMarkdownDiffAddLine", { bg = blend_hex(diff_add_fg, normal_bg, line_alpha) })
+  set_hl("SuperMarkdownDiffAddWord", { bg = blend_hex(diff_add_fg, normal_bg, word_alpha), bold = true })
+  set_hl("SuperMarkdownDiffChangeLine", { bg = blend_hex(diff_mod_fg, normal_bg, line_alpha) })
+  set_hl("SuperMarkdownDiffChangeWord", { bg = blend_hex(diff_mod_fg, normal_bg, word_alpha), bold = true })
+  set_hl("SuperMarkdownDiffDeleteLine", { fg = blend_hex(diff_del_fg, comment_fg, 0.55), bg = blend_hex(diff_del_fg, normal_bg, line_alpha), italic = true })
+  set_hl("SuperMarkdownDiffDeleteWord", { fg = diff_del_fg, bg = blend_hex(diff_del_fg, normal_bg, word_alpha), strikethrough = true })
+
+  set_hl("SuperMarkdownDiffSignAdd", { fg = diff_add_fg, bold = true })
+  set_hl("SuperMarkdownDiffSignChange", { fg = diff_mod_fg, bold = true })
+  set_hl("SuperMarkdownDiffSignDelete", { fg = diff_del_fg, bold = true })
+
+  set_hl("SuperMarkdownDiffBadgeAdd", { fg = diff_add_fg, bg = blend_hex(diff_add_fg, normal_bg, line_alpha), bold = true })
+  set_hl("SuperMarkdownDiffBadgeChange", { fg = diff_mod_fg, bg = blend_hex(diff_mod_fg, normal_bg, line_alpha), bold = true })
+  set_hl("SuperMarkdownDiffBadgeDelete", { fg = diff_del_fg, bg = blend_hex(diff_del_fg, normal_bg, line_alpha), bold = true })
 end
 
 -- Auto-update highlights on colorscheme switch
