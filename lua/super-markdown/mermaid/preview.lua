@@ -325,6 +325,44 @@ function M.open_png_in_buffer(png_path, opts)
   render_png_buf()
 end
 
+--- Extract the corresponding base Mermaid block from checkpoint or git HEAD for Before/After diff (REQ-10)
+--- @param src_bufnr number
+--- @param diagram_index number|nil
+--- @param current_code string
+--- @return string|nil base_code, string|nil base_label
+function M.extract_base_mermaid_block(src_bufnr, diagram_index, current_code)
+  if not (src_bufnr and vim.api.nvim_buf_is_valid(src_bufnr) and diagram_index) then
+    return nil, nil
+  end
+  local ok_df, spec_diff = pcall(require, "super-markdown.spec.diff")
+  if not (ok_df and spec_diff and spec_diff.get_base_lines) then
+    return nil, nil
+  end
+  local base_lines, source_label = spec_diff.get_base_lines(src_bufnr)
+  if not base_lines or #base_lines == 0 then
+    return nil, nil
+  end
+  local blocks = {}
+  local in_block = false
+  local code_lines = {}
+  for _, line in ipairs(base_lines) do
+    if not in_block and line:match("^%s*```mermaid") then
+      in_block = true
+      code_lines = {}
+    elseif in_block and line:match("^%s*```%s*$") then
+      in_block = false
+      table.insert(blocks, table.concat(code_lines, "\n"))
+    elseif in_block then
+      table.insert(code_lines, line)
+    end
+  end
+  local base_code = blocks[diagram_index]
+  if base_code and base_code ~= (current_code or "") then
+    return base_code, source_label or "base"
+  end
+  return nil, nil
+end
+
 function M.open(mermaid_code, open_opts)
   M.close()
   open_opts = open_opts or {}
@@ -335,7 +373,16 @@ function M.open(mermaid_code, open_opts)
     graphics.clear_window(src_win)
   end
   local diagram_index = open_opts.diagram_index
-  local mmdc_opts = { bufnr = src_bufnr, diagram_index = diagram_index }
+  local base_mermaid_code, base_diff_label = M.extract_base_mermaid_block(src_bufnr, diagram_index, mermaid_code)
+  local diff_side = "after" -- "after" (current) | "before" (base/checkpoint)
+  local active_code = mermaid_code
+  local function get_active_mmdc_opts()
+    if diff_side == "before" then
+      return { bufnr = src_bufnr } -- hash-named so it never overwrites canonical current diagram PNG
+    end
+    return { bufnr = src_bufnr, diagram_index = diagram_index }
+  end
+  local mmdc_opts = get_active_mmdc_opts()
 
   local p_opts = config.options.mermaid.preview_win or {}
   local width = math.floor(vim.o.columns * (p_opts.width or 0.85))
@@ -356,16 +403,21 @@ function M.open(mermaid_code, open_opts)
   local function build_title()
     local theme_tag = (current_renderer == "mmdc") and (" · " .. mmdc.get_theme()) or ""
     local vec_tag = (mode == "image" and latest_result and latest_result.svg) and " · SVG" or ""
-    return string.format(" 󰡷 Mermaid Diagram Preview (%s%s%s · %d%%) ", current_renderer, vec_tag, theme_tag, math.floor(zoom * 100 + 0.5))
+    local diff_tag = ""
+    if base_mermaid_code then
+      diff_tag = (diff_side == "before") and (" · BEFORE [" .. tostring(base_diff_label) .. "]") or " · AFTER [modified]"
+    end
+    return string.format(" 󰡷 Mermaid Diagram Preview (%s%s%s%s · %d%%) ", current_renderer, vec_tag, theme_tag, diff_tag, math.floor(zoom * 100 + 0.5))
   end
 
   local function build_footer()
+    local d_hint = base_mermaid_code and " [D] Before↔After |" or ""
     if width >= 122 then
-      return " [+/-] Zoom | [hjkl] Pan | [0] Reset | [S] Save | [b] Buffer | [t] Renderer | [T] Theme | [a] Img/ASCII | [?] Help | [q] Close "
+      return " [+/-] Zoom | [hjkl] Pan | [0] Reset |" .. d_hint .. " [S] Save | [b] Buffer | [t] Renderer | [T] Theme | [a] Img/ASCII | [?] Help | [q] Close "
     elseif width >= 92 then
-      return " [+/-] Zoom | [hjkl] Pan | [S] Save | [b] Buf | [t] Rend | [T] Theme | [?] Help | [q] Close "
+      return " [+/-] Zoom | [hjkl] Pan |" .. d_hint .. " [S] Save | [b] Buf | [t] Rend | [T] Theme | [?] Help | [q] Close "
     else
-      return " [+/-] Zoom | [S] Save | [b] Buf | [t] Rend | [?] Help | [q] Close "
+      return " [+/-] Zoom |" .. d_hint .. " [S] Save | [b] Buf | [t] Rend | [?] Help | [q] Close "
     end
   end
 
@@ -404,7 +456,7 @@ function M.open(mermaid_code, open_opts)
     return math.max(1600, math.floor(width * 18))
   end
 
-  local code_hash = vim.fn.sha256(mermaid_code or "")
+  local code_hash = vim.fn.sha256(active_code or "")
 
   local function render_current_ascii(force)
     local eff_width = math.max(24, math.floor((width - 8) * zoom + 0.5))
@@ -415,7 +467,7 @@ function M.open(mermaid_code, open_opts)
     local out
     if current_renderer == "termaid" then
       local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, { max_width = eff_width })
-      local ok, t_res = termaid.render(mermaid_code, t_opts)
+      local ok, t_res = termaid.render(active_code, t_opts)
       if ok and t_res and t_res.text_lines and #t_res.text_lines > 0 then
         out = {
           ascii = t_res.text_lines,
@@ -426,7 +478,7 @@ function M.open(mermaid_code, open_opts)
     end
     if not out then
       -- Fallback / internal pure-Lua render
-      local lines = ascii_mod.render(mermaid_code, { max_width = eff_width })
+      local lines = ascii_mod.render(active_code, { max_width = eff_width })
       out = {
         ascii = lines,
         renderer = "internal",
@@ -504,13 +556,13 @@ function M.open(mermaid_code, open_opts)
         if latest_result and latest_result.png and vim.fn.filereadable(latest_result.png) == 1 then
           show_latest_image()
         else
-          local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
+          local cached_png = mmdc.get_cached_png(active_code, mmdc_opts)
           if cached_png then
             latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
             show_latest_image()
           else
             show_status_message("󰡷 Rendering Mermaid PNG via mmdc...", bind_keys)
-            mmdc.compile(mermaid_code, mmdc_opts, function(c_err, c_res)
+            mmdc.compile(active_code, mmdc_opts, function(c_err, c_res)
               if my_render_seq ~= render_seq then return end
               if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then return end
               if not c_err and c_res and c_res.png then
@@ -538,7 +590,7 @@ function M.open(mermaid_code, open_opts)
 
     local has_rasterizer = mmdc.detect_rasterizer and mmdc.detect_rasterizer() ~= nil
     if has_rasterizer and mmdc.is_available() then
-      local cached_svg = mmdc.get_cached_svg(mermaid_code, mmdc_opts)
+      local cached_svg = mmdc.get_cached_svg(active_code, mmdc_opts)
       if cached_svg then
         latest_result = vim.tbl_extend("force", latest_result or {}, { svg = cached_svg })
         rasterize_current_svg(cached_svg, my_seq)
@@ -546,7 +598,7 @@ function M.open(mermaid_code, open_opts)
       end
 
       -- Show cached PNG immediately if available while vector SVG compiles in background
-      local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
+      local cached_png = mmdc.get_cached_png(active_code, mmdc_opts)
       if cached_png then
         latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
         show_latest_image()
@@ -554,7 +606,7 @@ function M.open(mermaid_code, open_opts)
         show_status_message("󰡷 Compiling vector SVG via mmdc...", bind_keys)
       end
 
-      mmdc.compile_svg(mermaid_code, mmdc_opts, function(err, res)
+      mmdc.compile_svg(active_code, mmdc_opts, function(err, res)
         if my_seq ~= render_seq then return end
         if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
           return
@@ -572,7 +624,7 @@ function M.open(mermaid_code, open_opts)
       return
     end
 
-    local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
+    local cached_png = mmdc.get_cached_png(active_code, mmdc_opts)
     if cached_png then
       latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
       show_latest_image()
@@ -580,7 +632,7 @@ function M.open(mermaid_code, open_opts)
     end
 
     show_status_message("󰡷 Rendering Mermaid PNG via mmdc...", bind_keys)
-    mmdc.compile(mermaid_code, mmdc_opts, function(err, res)
+    mmdc.compile(active_code, mmdc_opts, function(err, res)
       if my_seq ~= render_seq then return end
       if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
         return
@@ -816,6 +868,29 @@ function M.open(mermaid_code, open_opts)
     end)
 
     set_keymap("t", cycle_renderer)
+    -- REQ-10: Toggle Before ↔ After rendered diagram diff when Mermaid block changed vs base/checkpoint
+    set_keymap("D", function()
+      if not base_mermaid_code then
+        vim.notify("SuperMarkdown: No changes detected for this Mermaid diagram vs base.", vim.log.levels.INFO)
+        return
+      end
+      diff_side = (diff_side == "after") and "before" or "after"
+      active_code = (diff_side == "before") and base_mermaid_code or mermaid_code
+      mmdc_opts = get_active_mmdc_opts()
+      code_hash = vim.fn.sha256(active_code or "")
+      latest_result = nil
+      update_win_chrome()
+      if mode == "image" then
+        render_mmdc_image()
+      else
+        latest_result = render_current_ascii()
+        M._show_ascii(latest_result, bind_keys)
+      end
+      vim.notify(
+        "SuperMarkdown Mermaid Diff ➔ " .. (diff_side == "before" and ("BEFORE (" .. tostring(base_diff_label) .. ")") or "AFTER (Current)"),
+        vim.log.levels.INFO
+      )
+    end)
     set_keymap("T", function()
       mmdc.toggle_theme()
       update_win_chrome()

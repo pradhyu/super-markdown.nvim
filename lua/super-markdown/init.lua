@@ -214,6 +214,13 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.diff_dashboard, M.diff_dashboard, "Open Agent Spec Changes & Review HUD")
   bmap("n", km.diff_split, M.diff_split, "Toggle Rendered Side-by-Side Git Diff")
   bmap("n", km.diff_inline, M.diff_inline_toggle, "Toggle Inline Previous/Deleted Ghost Lines")
+  bmap("n", km.diff_checkpoint, M.diff_checkpoint, "Set Review Checkpoint ('Since Last Review')")
+  bmap("n", km.diff_base_toggle, M.diff_base_toggle, "Toggle Diff Base (git HEAD ↔ Review Checkpoint)")
+  bmap("n", km.diff_changed_only, M.diff_changed_only, "Toggle Changed-Only View (Fold Unchanged Sections)")
+  bmap("n", km.hunk_accept, M.hunk_accept, "Accept Diff Hunk at Cursor into Checkpoint")
+  bmap("n", km.hunk_revert, M.hunk_revert, "Revert Diff Hunk at Cursor to Base")
+  bmap({ "n", "v" }, km.harness_ask, M.harness_ask, "Ask AI Harness to Change Selection / Section / Hunk")
+  bmap("n", km.harness_send_directives, M.harness_send_directives, "Send All Pending Review Directives to AI Harness")
   bmap("n", km.next_change, M.next_change, "Jump to Next Changed Line")
   bmap("n", km.prev_change, M.prev_change, "Jump to Previous Changed Line")
   bmap("n", km.next_requirement, M.next_requirement, "Jump to Next Requirement (REQ-*/AC-*)")
@@ -413,6 +420,14 @@ M.diff_dashboard = spec_diff.open_diff_dashboard
 M.diff_split = spec_diff.open_diff_split
 M.diff_split_close = spec_diff.close_diff_split
 M.diff_inline_toggle = spec_diff.toggle_inline_deleted
+M.diff_checkpoint = spec_diff.set_checkpoint
+M.diff_checkpoint_clear = spec_diff.clear_checkpoint
+M.diff_base_toggle = spec_diff.toggle_base_mode
+M.diff_changed_only = spec_diff.toggle_changed_only
+M.hunk_accept = spec_diff.accept_hunk_at_cursor
+M.hunk_revert = spec_diff.revert_hunk_at_cursor
+M.harness_ask = function(bufnr, opts) require("super-markdown.llm.harness").prompt_change(bufnr, opts) end
+M.harness_send_directives = function(bufnr) return require("super-markdown.llm.harness").send_pending_directives(bufnr) end
 M.next_change = spec_nav.jump_next_change
 M.prev_change = spec_nav.jump_prev_change
 M.next_requirement = spec_nav.jump_next_requirement

@@ -1,4 +1,5 @@
 local analyzer = require("super-markdown.spec.analyzer")
+local checkpoint = require("super-markdown.spec.checkpoint")
 
 local M = {}
 
@@ -49,6 +50,13 @@ function M.review_approve(bufnr, lnum)
   else
     -- Insert new badge
     vim.api.nvim_buf_set_lines(bufnr, head_lnum, head_lnum, false, { "", approve_badge })
+  end
+
+  -- REQ-08: Record section content hash so future AI edits trigger STALE APPROVAL drift
+  analyzer.clear_cache(bufnr)
+  local approved_sec = analyzer.get_section_at(bufnr, head_lnum)
+  if approved_sec then
+    checkpoint.record_section_approval(bufnr, approved_sec)
   end
 
   vim.notify(string.format("SuperMarkdown Review: Section '%s' marked APPROVED 󰄵", vim.trim(title)), vim.log.levels.INFO)
@@ -123,6 +131,11 @@ function M.review_reject(bufnr, reason, lnum)
       vim.api.nvim_buf_set_lines(bufnr, head_lnum, head_lnum + 1, false, { reject_badge })
     else
       vim.api.nvim_buf_set_lines(bufnr, head_lnum, head_lnum, false, { "", reject_badge })
+    end
+    analyzer.clear_cache(bufnr)
+    local rej_sec = analyzer.get_section_at(bufnr, head_lnum)
+    if rej_sec then
+      checkpoint.clear_section_approval(bufnr, rej_sec)
     end
     vim.notify(string.format("SuperMarkdown Review: Section '%s' marked REVISION REQUESTED 󰀦", vim.trim(title)), vim.log.levels.WARN)
   end

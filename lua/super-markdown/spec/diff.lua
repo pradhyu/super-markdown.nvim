@@ -1,4 +1,5 @@
 local analyzer = require("super-markdown.spec.analyzer")
+local checkpoint = require("super-markdown.spec.checkpoint")
 local config = require("super-markdown.config")
 
 local M = {}
@@ -353,12 +354,24 @@ function M.get_base_lines(bufnr, base_ref)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return nil, "none", nil
   end
+
+  base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
+
+  -- REQ-06: Support "checkpoint" (Since Last Review) base even for unnamed buffers
+  if base_ref == "checkpoint" then
+    local cp_lines = checkpoint.get_checkpoint_lines(bufnr)
+    if cp_lines then
+      return cp_lines, "checkpoint", nil
+    end
+    -- Fallback to git HEAD if no checkpoint exists yet
+    base_ref = "HEAD"
+  end
+
   local file_path = vim.api.nvim_buf_get_name(bufnr)
   if file_path == "" then
     return nil, "none", nil
   end
 
-  base_ref = base_ref or get_diff_opts().base_ref
   local now = vim.uv.hrtime()
 
   local ginfo = git_file_cache[file_path]
@@ -410,12 +423,11 @@ function M.compute_diff(bufnr, base_ref)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return {}, { added = 0, modified = 0, deleted = 0 }
   end
+  base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
   local file_path = vim.api.nvim_buf_get_name(bufnr)
-  if file_path == "" then
+  if file_path == "" and base_ref ~= "checkpoint" then
     return {}, { added = 0, modified = 0, deleted = 0 }
   end
-
-  base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local now = vim.uv.hrtime()
   local dc = diff_compute_cache[bufnr]
@@ -542,6 +554,7 @@ function M.render(bufnr, opts)
     enabled = true,
     base_ref = base_ref,
     show_inline_deleted = show_inline_deleted,
+    changed_only = prev.changed_only == true,
     hunks = hunks,
     stats = stats,
   }
@@ -1169,6 +1182,294 @@ function M.open_diff_dashboard(bufnr, base_ref)
     close_dash()
     review.export_feedback_prompt(bufnr)
   end, opts)
+end
+
+--- Return active diff base mode ("checkpoint" or git ref like "HEAD")
+--- @param bufnr number|nil
+--- @return string base_ref
+function M.get_base_mode(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  return (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
+end
+
+--- Set a human review checkpoint ("Since Last Review") and switch diff base to "checkpoint" (REQ-06)
+--- @param bufnr number|nil
+--- @param opts table|nil
+function M.set_checkpoint(bufnr, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return false end
+  checkpoint.set_checkpoint(bufnr, opts)
+  diff_states[bufnr] = diff_states[bufnr] or {}
+  diff_states[bufnr].base_ref = "checkpoint"
+  M.invalidate_cache(bufnr)
+  if diff_states[bufnr].enabled then
+    M.render(bufnr, { base_ref = "checkpoint" })
+  end
+  return true
+end
+
+--- Clear saved review checkpoint and revert diff base to git HEAD
+--- @param bufnr number|nil
+--- @param opts table|nil
+function M.clear_checkpoint(bufnr, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  checkpoint.clear_checkpoint(bufnr, opts)
+  if diff_states[bufnr] and diff_states[bufnr].base_ref == "checkpoint" then
+    diff_states[bufnr].base_ref = "HEAD"
+  end
+  M.invalidate_cache(bufnr)
+  if diff_states[bufnr] and diff_states[bufnr].enabled then
+    M.render(bufnr, { base_ref = "HEAD" })
+  end
+end
+
+--- Toggle diff base between "HEAD" and "checkpoint" (Since Last Review) (REQ-06)
+--- @param bufnr number|nil
+function M.toggle_base_mode(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return end
+  diff_states[bufnr] = diff_states[bufnr] or {}
+  local cur = M.get_base_mode(bufnr)
+  if cur == "checkpoint" then
+    diff_states[bufnr].base_ref = "HEAD"
+    M.invalidate_cache(bufnr)
+    M.render(bufnr, { base_ref = "HEAD" })
+    vim.notify("SuperMarkdown Diff Base ➔ git HEAD", vim.log.levels.INFO)
+  else
+    if not checkpoint.has_checkpoint(bufnr) then
+      checkpoint.set_checkpoint(bufnr, { silent = true })
+      vim.notify("SuperMarkdown: Created initial Review Checkpoint ('Since Last Review') 󰄵", vim.log.levels.INFO)
+    else
+      vim.notify("SuperMarkdown Diff Base ➔ Since Last Review (Checkpoint) 󰄵", vim.log.levels.INFO)
+    end
+    diff_states[bufnr].base_ref = "checkpoint"
+    M.invalidate_cache(bufnr)
+    M.render(bufnr, { base_ref = "checkpoint" })
+  end
+end
+
+--- Find the diff hunk covering or nearest to `lnum`
+--- @param bufnr number|nil
+--- @param lnum number|nil 1-indexed line number
+--- @return table|nil hunk, number|nil idx
+function M.get_hunk_at(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  local hunks = M.compute_diff(bufnr)
+  if not hunks or #hunks == 0 then return nil, nil end
+
+  for idx, h in ipairs(hunks) do
+    local s = h.start_line or h.new_start or 1
+    local e = h.end_line or (s + math.max(0, (h.new_count or 1) - 1))
+    if lnum >= s and lnum <= e then
+      return h, idx
+    end
+  end
+  -- Fallback: nearest hunk within 2 lines (useful for deleted hunks anchored above/below)
+  local best_h, best_i, best_d = nil, nil, 3
+  for idx, h in ipairs(hunks) do
+    local d = math.abs(lnum - (h.start_line or h.new_start or 1))
+    if d < best_d then
+      best_d = d
+      best_h = h
+      best_i = idx
+    end
+  end
+  return best_h, best_i
+end
+
+--- Accept the diff hunk under cursor (advances only this hunk in the review checkpoint) (REQ-06)
+--- @param bufnr number|nil
+--- @param lnum number|nil
+--- @return boolean ok
+function M.accept_hunk_at_cursor(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local hunk = M.get_hunk_at(bufnr, lnum)
+  if not hunk then
+    vim.notify("SuperMarkdown: No diff hunk at cursor to accept.", vim.log.levels.INFO)
+    return false
+  end
+  local base_lines = M.get_base_lines(bufnr)
+  local ok = checkpoint.accept_hunk(bufnr, hunk, base_lines)
+  if ok then
+    diff_states[bufnr] = diff_states[bufnr] or {}
+    diff_states[bufnr].base_ref = "checkpoint"
+    M.invalidate_cache(bufnr)
+    M.render(bufnr, { base_ref = "checkpoint" })
+    vim.notify(string.format("SuperMarkdown: Accepted hunk at L%d into review checkpoint 󰄵", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+  end
+  return ok
+end
+
+--- Revert the diff hunk under cursor back to its base/checkpoint lines (REQ-06)
+--- @param bufnr number|nil
+--- @param lnum number|nil
+--- @return boolean ok
+function M.revert_hunk_at_cursor(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local hunk = M.get_hunk_at(bufnr, lnum)
+  if not hunk then
+    vim.notify("SuperMarkdown: No diff hunk at cursor to revert.", vim.log.levels.INFO)
+    return false
+  end
+  local ok = checkpoint.revert_hunk(bufnr, hunk)
+  if ok then
+    M.invalidate_cache(bufnr)
+    if diff_states[bufnr] and diff_states[bufnr].enabled then
+      M.render(bufnr)
+    end
+    vim.notify(string.format("SuperMarkdown: Reverted hunk at L%d to base 󰕌", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+  end
+  return ok
+end
+
+--- Return whether Changed-Only View (auto-fold unchanged sections) is active for buffer (REQ-07)
+--- @param bufnr number|nil
+--- @return boolean
+function M.is_changed_only(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  return diff_states[bufnr] ~= nil and diff_states[bufnr].changed_only == true
+end
+
+--- Toggle Changed-Only View: folds all unchanged sections across editor, preview & TOC sidebar (REQ-07)
+--- Keeps changed sections and stale-approved sections expanded.
+--- @param bufnr number|nil
+--- @return boolean active
+function M.toggle_changed_only(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return false end
+  diff_states[bufnr] = diff_states[bufnr] or {}
+  local next_state = not (diff_states[bufnr].changed_only == true)
+  diff_states[bufnr].changed_only = next_state
+
+  local folds = require("super-markdown.folds")
+  if not next_state then
+    folds.expand_all()
+    vim.notify("SuperMarkdown: Changed-Only View OFF (all sections expanded)", vim.log.levels.INFO)
+    return false
+  end
+
+  if not diff_states[bufnr].enabled then
+    M.render(bufnr)
+  end
+
+  local sec_diffs = M.get_section_diffs(bufnr)
+  local analysis = analyzer.analyze(bufnr)
+  local keep_set = {}
+  local keep_count = 0
+
+  for _, sec in ipairs(analysis.sections or {}) do
+    local sd = sec_diffs[sec.lnum]
+    local has_diff = sd and (sd.added > 0 or sd.modified > 0 or sd.deleted > 0)
+    if has_diff or sec.approval_stale then
+      keep_set[sec.lnum] = true
+      keep_count = keep_count + 1
+    end
+  end
+
+  if keep_count == 0 then
+    diff_states[bufnr].changed_only = false
+    vim.notify("SuperMarkdown: No changed or stale sections found — nothing to filter.", vim.log.levels.INFO)
+    return false
+  end
+
+  folds.collapse_unchanged(bufnr, keep_set)
+  vim.notify(
+    string.format("SuperMarkdown: Changed-Only View ON — showing %d changed/stale section(s) (press ]c to jump)", keep_count),
+    vim.log.levels.INFO
+  )
+  return true
+end
+
+--- Compute and display a compact AI-change digest when disk auto-refresh reloads external edits (REQ-11)
+--- @param bufnr number
+--- @param old_lines string[]
+--- @param new_lines string[]
+--- @param opts table|nil { silent?: boolean }
+--- @return table digest
+function M.summarize_reload_delta(bufnr, old_lines, new_lines, opts)
+  opts = opts or {}
+  local hunks, stats = M.diff_lines(old_lines or {}, new_lines or {})
+  local total_delta = (stats.added or 0) + (stats.modified or 0) + (stats.deleted or 0)
+  if total_delta == 0 then
+    return { changed = false, sections = 0, added = 0, modified = 0, deleted = 0, diagrams = 0, reqs = 0 }
+  end
+
+  -- Map changed lines to sections, mermaid blocks, and new REQ-IDs
+  local sec_lnums = {}
+  local analysis = (bufnr and vim.api.nvim_buf_is_valid(bufnr)) and analyzer.analyze(bufnr) or nil
+  local sections = (analysis and analysis.sections) or {}
+
+  local mermaid_ranges = {}
+  local in_mmd, mmd_start = false, 0
+  for i, l in ipairs(new_lines or {}) do
+    if not in_mmd and l:match("^%s*```%s*mermaid") then
+      in_mmd = true
+      mmd_start = i
+    elseif in_mmd and l:match("^%s*```%s*$") then
+      in_mmd = false
+      table.insert(mermaid_ranges, { s = mmd_start, e = i })
+    end
+  end
+
+  local changed_diagrams = {}
+  local new_reqs = 0
+  for _, h in ipairs(hunks) do
+    local s = h.start_line or h.new_start or 1
+    local e = h.end_line or (s + math.max(0, (h.new_count or 1) - 1))
+    for _, sec in ipairs(sections) do
+      if s <= sec.end_lnum and e >= sec.lnum then
+        sec_lnums[sec.lnum] = true
+      end
+    end
+    for idx, mr in ipairs(mermaid_ranges) do
+      if s <= mr.e and e >= mr.s then
+        changed_diagrams[idx] = true
+      end
+    end
+    for _, nl in ipairs(h.new_lines or {}) do
+      if nl:match("REQ%-%d+") or nl:match("AC%-%d+") then
+        new_reqs = new_reqs + 1
+      end
+    end
+  end
+
+  local sec_count = 0
+  for _ in pairs(sec_lnums) do sec_count = sec_count + 1 end
+  local diag_count = 0
+  for _ in pairs(changed_diagrams) do diag_count = diag_count + 1 end
+
+  local extras = {}
+  if new_reqs > 0 then
+    table.insert(extras, string.format("%d REQ/AC", new_reqs))
+  end
+  if diag_count > 0 then
+    table.insert(extras, string.format("%d diagram%s", diag_count, diag_count > 1 and "s" or ""))
+  end
+  local extra_str = #extras > 0 and (", " .. table.concat(extras, ", ")) or ""
+  local msg = string.format(
+    "󰚩 AI updated %d section%s (+%d ~%d -%d%s) · ]c to jump",
+    math.max(1, sec_count),
+    sec_count == 1 and "" or "s",
+    stats.added or 0,
+    stats.modified or 0,
+    stats.deleted or 0,
+    extra_str
+  )
+
+  if not opts.silent then
+    vim.notify(msg, vim.log.levels.INFO)
+  end
+  return {
+    changed = true,
+    sections = sec_count,
+    added = stats.added or 0,
+    modified = stats.modified or 0,
+    deleted = stats.deleted or 0,
+    diagrams = diag_count,
+    reqs = new_reqs,
+    message = msg,
+  }
 end
 
 return M

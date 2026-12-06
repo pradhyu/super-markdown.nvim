@@ -1736,6 +1736,15 @@ function M.check_and_refresh_buffers(force)
               pcall(function()
                 vim.bo[buf].modified = false
               end)
+              -- REQ-11: Compact live AI-change digest when disk auto-refresh detects external edits
+              pcall(function()
+                local spec_diff = require("super-markdown.spec.diff")
+                spec_diff.invalidate_cache(buf)
+                spec_diff.summarize_reload_delta(buf, cur_lines, disk_lines)
+                if spec_diff.is_enabled(buf) then
+                  spec_diff.render(buf)
+                end
+              end)
               local new_total = math.max(1, #disk_lines)
               for w, v in pairs(win_views) do
                 if vim.api.nvim_win_is_valid(w) then

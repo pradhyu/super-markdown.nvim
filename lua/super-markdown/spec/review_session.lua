@@ -10,6 +10,7 @@ local source_buf = nil
 local source_win = nil
 local cur_sec_idx = 1
 local sections_cache = {}
+local changed_only_filter = false
 
 local function render_cockpit()
   if not session_win or not vim.api.nvim_win_is_valid(session_win) then return end
@@ -20,18 +21,23 @@ local function render_cockpit()
   local sec = sections_cache[cur_sec_idx]
 
   -- Refresh diff stats for this section
-  local diff_str = "diff: none"
+  local base_mode = diff_mod.get_base_mode and diff_mod.get_base_mode(source_buf) or "HEAD"
+  local base_label = (base_mode == "checkpoint") and "since-review" or base_mode
+  local diff_str = base_label .. ": none"
   local ok_df, sec_diffs = pcall(diff_mod.get_section_diffs, source_buf)
   if ok_df and sec_diffs and sec_diffs[sec.lnum] then
     local sd = sec_diffs[sec.lnum]
     if sd.added > 0 or sd.modified > 0 or sd.deleted > 0 then
-      diff_str = string.format("git: +%d ~%d -%d", sd.added, sd.modified, sd.deleted)
+      diff_str = string.format("%s: +%d ~%d -%d", base_label, sd.added, sd.modified, sd.deleted)
     end
   end
 
   local status_str = "[PENDING REVIEW]"
   local status_hl = "SuperMarkdownMermaidWait"
-  if sec.review_status == "APPROVED" then
+  if sec.approval_stale then
+    status_str = "󰀦 STALE APPROVAL (edited after approval)"
+    status_hl = "SuperMarkdownReviewRejected"
+  elseif sec.review_status == "APPROVED" then
     status_str = "󰄵 APPROVED"
     status_hl = "SuperMarkdownReviewApproved"
   elseif sec.review_status == "REJECTED" then
@@ -312,6 +318,52 @@ function M.start(bufnr)
     end
   end
 
+  local function toggle_filter_changed()
+    changed_only_filter = not changed_only_filter
+    if changed_only_filter then
+      local ok_df, sec_diffs = pcall(diff_mod.get_section_diffs, source_buf)
+      local filtered = {}
+      for _, s in ipairs(sections_cache) do
+        local sd = ok_df and sec_diffs and sec_diffs[s.lnum]
+        local has_diff = sd and (sd.added > 0 or sd.modified > 0 or sd.deleted > 0)
+        if has_diff or s.approval_stale then
+          table.insert(filtered, s)
+        end
+      end
+      if #filtered > 0 then
+        sections_cache = filtered
+        cur_sec_idx = 1
+        vim.notify(string.format("SuperMarkdown Cockpit: Filtered to %d changed/stale section(s)", #filtered), vim.log.levels.INFO)
+      else
+        changed_only_filter = false
+        vim.notify("SuperMarkdown Cockpit: No changed or stale sections found", vim.log.levels.INFO)
+      end
+    else
+      reload_sections()
+      vim.notify("SuperMarkdown Cockpit: Showing all sections", vim.log.levels.INFO)
+    end
+    render_cockpit()
+  end
+
+  local function set_checkpoint()
+    diff_mod.set_checkpoint(source_buf)
+    reload_sections()
+    render_cockpit()
+  end
+
+  local function toggle_base()
+    diff_mod.toggle_base_mode(source_buf)
+    reload_sections()
+    render_cockpit()
+  end
+
+  local function ask_harness_section()
+    local sec = sections_cache[cur_sec_idx]
+    if not sec then return end
+    local harness = require("super-markdown.llm.harness")
+    harness.prompt_change(source_buf, { start_line = sec.lnum, end_line = sec.end_lnum })
+  end
+
   local bopts = { buffer = session_buf, nowait = true, silent = true, noremap = true }
   vim.keymap.set("n", "q", close_session, bopts)
   vim.keymap.set("n", "<Esc>", close_session, bopts)
@@ -327,6 +379,10 @@ function M.start(bufnr)
   vim.keymap.set("n", "x", export_bundle, bopts)
   vim.keymap.set("n", "e", export_bundle, bopts)
   vim.keymap.set("n", "o", focus_source, bopts)
+  vim.keymap.set("n", "f", toggle_filter_changed, bopts)
+  vim.keymap.set("n", "C", set_checkpoint, bopts)
+  vim.keymap.set("n", "b", toggle_base, bopts)
+  vim.keymap.set("n", "d", ask_harness_section, bopts)
 
   render_cockpit()
 end

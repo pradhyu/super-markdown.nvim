@@ -679,6 +679,10 @@ function M.analyze(bufnr)
     reqs = reqs,
     readiness = readiness,
   }
+  local ok_cp, checkpoint = pcall(require, "super-markdown.spec.checkpoint")
+  if ok_cp and checkpoint and checkpoint.check_approval_drift then
+    result.stale_approvals = checkpoint.check_approval_drift(bufnr, result)
+  end
   analysis_cache[bufnr] = { tick = tick, result = result }
   return result
 end

@@ -112,6 +112,17 @@ local subcommands = {
   diff_dashboard = function(args) require("super-markdown").diff_dashboard(nil, args and args[2]) end,
   diff_split = function(args) require("super-markdown").diff_split(nil, args and args[2]) end,
   diff_inline = function() require("super-markdown").diff_inline_toggle() end,
+  checkpoint = function() require("super-markdown").diff_checkpoint() end,
+  checkpoint_clear = function() require("super-markdown").diff_checkpoint_clear() end,
+  diff_base = function() require("super-markdown").diff_base_toggle() end,
+  changed_only = function() require("super-markdown").diff_changed_only() end,
+  hunk_accept = function() require("super-markdown").hunk_accept() end,
+  hunk_revert = function() require("super-markdown").hunk_revert() end,
+  ask_ai = function(args)
+    local instr = args and args[2] and table.concat(args, " ", 2) or nil
+    require("super-markdown").harness_ask(nil, instr and { instruction = instr } or nil)
+  end,
+  send_directives = function() require("super-markdown").harness_send_directives() end,
   next_change = function() require("super-markdown").next_change() end,
   prev_change = function() require("super-markdown").prev_change() end,
   next_req = function() require("super-markdown").next_requirement() end,

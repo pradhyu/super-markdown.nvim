@@ -298,6 +298,16 @@ M.defaults = {
     cmd = "auto",          -- CLI tool for direct dispatch ("auto", "claude -p", "gemini -p", "llm", etc.)
   },
 
+  -- Direct AI Harness Dispatch options (REQ-09)
+  harness = {
+    transport = "auto",    -- "auto" | "callback" | "cli" | "tmux" | "terminal" | "clipboard"
+    tmux_target = nil,     -- optional explicit tmux pane id (e.g. "%2"); nil auto-detects sibling agent pane
+    terminal_match = nil,  -- optional substring to match Neovim terminal buffer name
+    cli_cmd = nil,         -- optional argv table e.g. { "claude", "-p" } or { "agy" }
+    callback = nil,        -- optional custom Lua function(payload)
+    auto_enter = true,     -- press Enter after sending to tmux/terminal
+  },
+
   -- Sticky Stacked Headers (Context Stack pinned at top of window while scrolling past headings)
   sticky = {
     enabled = false,      -- optional, enable via config or shortcut (<leader>mH / :SuperMarkdown sticky)
@@ -355,6 +365,13 @@ M.defaults = {
     diff_dashboard = "<leader>mdc",
     diff_split = "<leader>mds",
     diff_inline = "<leader>mdi",
+    diff_checkpoint = "<leader>mdk",
+    diff_base_toggle = "<leader>mdb",
+    diff_changed_only = "<leader>mD",
+    hunk_accept = "<leader>mda",
+    hunk_revert = "<leader>mdx",
+    harness_ask = "<leader>mgi",
+    harness_send_directives = "<leader>mgd",
     next_change = "]c",
     prev_change = "[c",
     next_requirement = "]r",

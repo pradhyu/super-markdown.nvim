@@ -228,6 +228,30 @@ super-markdown.nvim/
 - **Deep 6-Level Hierarchy (`examples/showcase.md`)**:
   Full H1 through H6 hierarchy supports progressive collapsing and expanding via `zm` (fold more) and `zr` (fold less).
 
+### 3.7 Human-in-the-Loop AI Harness Review Loop (Delta Review & Direct Dispatch)
+> **Core Goal**: Enable a human reviewer to rapidly read, understand, and review Markdown specs maintained by an AI harness, request targeted edits on specific sections/selections without leaving Neovim, and re-review **only** what the AI changed without boiling the ocean.
+
+- **Incremental Review Checkpoints (Beyond `git HEAD`)**:
+  - AI harnesses often modify a spec across multiple rounds before a git commit occurs.
+  - Provide a **"Mark Reviewed / Set Checkpoint"** action that persists a local per-file snapshot in Neovim cache so `spec/diff.lua` can switch diff base between `git HEAD` and **`Since Last Review`**.
+  - On subsequent AI edit rounds, only lines/sections mutated since the last human checkpoint are highlighted and stepped through.
+- **Changed-Only View (Auto-Fold Unchanged Sections)**:
+  - Provide a single toggle across the Editor, Live Preview Pane, TOC Sidebar, and Review Cockpit that automatically collapses every unchanged section and keeps only sections with unreviewed deltas expanded.
+  - Navigation (`]c` / `[c`) and Review Cockpit stepping filter to unreviewed/changed sections when enabled.
+- **Approval Drift Detection (Stale Approval Radar)**:
+  - Record a short content hash per approved section.
+  - If the AI harness silently modifies an already-`APPROVED` section, automatically transition its badge and TOC indicator to **`STALE APPROVAL (edited after approval)`** so regressions cannot slip past review.
+- **Live "What the AI Just Changed" Digest**:
+  - When `auto_refresh` reloads a disk modification written by an AI harness, display a compact, non-blocking notification/HUD digest (e.g., `AI updated 2 sections (+14 / -3, 1 diagram changed) · press ]c to jump`).
+- **Direct AI Harness Dispatch (Zero Copy-Paste Targeted Edits)**:
+  - Extend `llm/init.lua` with a pluggable **Harness Transport** (`tmux` pane target, Neovim terminal job, CLI command such as `super-harness` / `agy` / `claude` / `codex`, or custom Lua callback).
+  - From any visual selection, section, or diff hunk, prompt for a 1-line human directive and dispatch the exact `file:start-end` anchor + section context + instruction directly to the active AI harness.
+  - Provide a one-click **"Send Pending Review Directives"** command to dispatch all inline `[?]` / `REJECTED` / review comments directly to the harness and track them for re-verification once addressed.
+- **Visual Mermaid Before/After Diff**:
+  - When a ```` ```mermaid ```` block changes relative to `HEAD` or the last review checkpoint, allow `<leader>mp` to toggle **Before ↔ After** (or side-by-side) rendered diagrams so architectural changes can be verified visually rather than reading raw Mermaid text diffs.
+- **Per-Hunk Accept / Revert**:
+  - In diff and Review Cockpit modes, allow accepting a single hunk (advancing the checkpoint for that hunk) or reverting just that hunk back to the checkpoint without discarding other AI edits.
+
 ---
 
 ## 4. Keybindings & User Experience
@@ -280,6 +304,36 @@ Cross-section invariant checker verifying endpoint consistency, database tables,
 Real-time coverage matrix mapping requirements and acceptance criteria to repository code and test files.
 - @impl: lua/super-markdown/spec/traceability.lua:1
 - @test: tests/test_spec_review_suite.lua:140
+
+**REQ-06**: Incremental Review Checkpoints (`Since Last Review`)
+Per-file local review snapshots enabling diffing against the human's last review checkpoint rather than only `git HEAD`, plus per-hunk accept/revert.
+- @impl: lua/super-markdown/spec/checkpoint.lua:1
+- @test: tests/test_ai_review_loop.lua:1
+
+**REQ-07**: Changed-Only View (Auto-Fold Unchanged Sections)
+Single-key filter across editor, preview pane, TOC sidebar, and Review Cockpit that folds unchanged sections so humans only review AI-modified deltas.
+- @impl: lua/super-markdown/spec/diff.lua:1
+- @test: tests/test_ai_review_loop.lua:1
+
+**REQ-08**: Section Approval Drift Detection
+Content-hash tracking on `APPROVED` sections that automatically flags `STALE APPROVAL` if an AI harness edits a previously approved section.
+- @impl: lua/super-markdown/spec/checkpoint.lua:1
+- @test: tests/test_ai_review_loop.lua:1
+
+**REQ-09**: Direct AI Harness Dispatch & Directive Loop
+Pluggable harness transport (`tmux`, Neovim terminal, CLI, or Lua callback) to send targeted visual-selection/section/hunk edit requests and pending review directives directly to an AI harness without clipboard copy-paste.
+- @impl: lua/super-markdown/llm/harness.lua:1
+- @test: tests/test_ai_review_loop.lua:1
+
+**REQ-10**: Visual Mermaid Before/After Diff
+Rendered Before ↔ After toggle inside `<leader>mp` for modified Mermaid blocks relative to `HEAD` or the last review checkpoint.
+- @impl: lua/super-markdown/mermaid/preview.lua:1
+- @test: tests/test_ai_review_loop.lua:1
+
+**REQ-11**: Live AI-Change Digest on Disk Reload
+Compact non-blocking summary toast/HUD when `auto_refresh` detects external AI harness writes, reporting changed sections, line deltas, and modified diagrams.
+- @impl: lua/super-markdown/spec/diff.lua:1
+- @test: tests/test_ai_review_loop.lua:1
 
 ### 6.2 Review Audit Directives
 

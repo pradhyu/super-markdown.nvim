@@ -65,8 +65,10 @@ function M.render(bufnr, ns_id, lnum, line, opts, sec_info)
     local c = sec_info.counts
     local badges = {}
 
-    -- Human Review Status
-    if sec_info.review_status == "APPROVED" then
+    -- Human Review Status (including REQ-08 Approval Drift detection)
+    if sec_info.approval_stale then
+      table.insert(badges, { "  󰀦 STALE APPROVAL", "SuperMarkdownReviewRejected" })
+    elseif sec_info.review_status == "APPROVED" then
       table.insert(badges, { "  󰄵 APPROVED", "SuperMarkdownReviewApproved" })
     elseif sec_info.review_status == "REJECTED" then
       table.insert(badges, { "  󰀦 REVISION", "SuperMarkdownReviewRejected" })

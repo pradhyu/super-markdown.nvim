@@ -619,6 +619,63 @@ function M.expand_all()
   vim.notify("SuperMarkdown: Expanded all sections across sidebar, editor & preview 󰝰", vim.log.levels.INFO)
 end
 
+--- Collapse all sections EXCEPT those whose 1-indexed heading line is in `keep_expanded_set` (REQ-07)
+--- Synchronizes across edit view, preview pane, and TOC sidebar.
+--- @param bufnr number|nil
+--- @param keep_expanded_set table<number, boolean>
+function M.collapse_unchanged(bufnr, keep_expanded_set)
+  keep_expanded_set = keep_expanded_set or {}
+  local wins = M.resolve_windows()
+  ensure_folds_attached(wins)
+  local src_buf = bufnr or wins.source_buf or vim.api.nvim_get_current_buf()
+  if not (src_buf and vim.api.nvim_buf_is_valid(src_buf)) then return end
+
+  -- Collapse everything first, then selectively open changed/stale headings
+  if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
+    pcall(vim.api.nvim_win_call, wins.source_win, function()
+      vim.cmd("normal! zM")
+      local total = vim.api.nvim_buf_line_count(src_buf)
+      for lnum, keep in pairs(keep_expanded_set) do
+        if keep and lnum >= 1 and lnum <= total then
+          pcall(vim.api.nvim_win_set_cursor, wins.source_win, { lnum, 0 })
+          pcall(vim.cmd, "normal! zv")
+        end
+      end
+    end)
+  end
+
+  if wins.preview_win and vim.api.nvim_win_is_valid(wins.preview_win) then
+    local ok_pp, pp = pcall(require, "super-markdown.preview_pane")
+    local s2p = (ok_pp and pp.get_line_maps) and pp.get_line_maps() or nil
+    pcall(vim.api.nvim_win_call, wins.preview_win, function()
+      vim.cmd("normal! zM")
+      if s2p then
+        local p_buf = vim.api.nvim_win_get_buf(wins.preview_win)
+        local p_total = vim.api.nvim_buf_line_count(p_buf)
+        for lnum, keep in pairs(keep_expanded_set) do
+          local p_lnum = keep and s2p[lnum]
+          if p_lnum and p_lnum >= 1 and p_lnum <= p_total then
+            pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_lnum, 0 })
+            pcall(vim.cmd, "normal! zv")
+          end
+        end
+      end
+    end)
+  end
+
+  local ok_sb, sb = pcall(require, "super-markdown.toc.sidebar")
+  if ok_sb and sb.collapse_all_internal then
+    sb.collapse_all_internal()
+    if sb.set_heading_collapsed then
+      for lnum, keep in pairs(keep_expanded_set) do
+        if keep then
+          pcall(sb.set_heading_collapsed, lnum, false)
+        end
+      end
+    end
+  end
+end
+
 --- Fold more (decrease fold level across views - zm)
 function M.fold_more()
   local wins = M.resolve_windows()
