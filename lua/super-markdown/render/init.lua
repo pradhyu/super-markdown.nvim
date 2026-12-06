@@ -41,10 +41,55 @@ function M.set_enabled(bufnr, state)
   end
   buf_states[bufnr].enabled = state
   if state then
-    M.render(bufnr)
+    buf_states[bufnr].last_render_key = nil
+    M.render(bufnr, true)
   else
     M.clear(bufnr)
   end
+end
+
+function M.is_auto_render_enabled()
+  local r_opts = (config.options and config.options.render) or {}
+  return r_opts.auto_render ~= false
+end
+
+function M.set_auto_render(val)
+  config.options.render = config.options.render or {}
+  if val == nil or val == "" or val == "toggle" then
+    config.options.render.auto_render = not M.is_auto_render_enabled()
+  elseif type(val) == "string" then
+    local v = val:lower()
+    if v == "on" or v == "true" or v == "1" or v == "enable" then
+      config.options.render.auto_render = true
+    elseif v == "off" or v == "false" or v == "0" or v == "disable" then
+      config.options.render.auto_render = false
+    else
+      vim.notify("SuperMarkdown: Invalid auto_render value '" .. val .. "' (use: on, off, toggle)", vim.log.levels.WARN)
+      return
+    end
+  else
+    config.options.render.auto_render = val == true
+  end
+
+  local enabled = M.is_auto_render_enabled()
+  if enabled then
+    local cur = vim.api.nvim_get_current_buf()
+    if vim.api.nvim_buf_is_valid(cur) and M.is_enabled(cur) then
+      M.render(cur, true)
+    end
+    local pp = package.loaded["super-markdown.preview_pane"]
+    if pp and pp.is_open and pp.is_open() then
+      pp.refresh(true)
+    end
+  end
+  vim.notify(
+    "SuperMarkdown: Edit Auto-Render ➔ " .. (enabled and "ON 󰄵" or "OFF 󰄱 (renders on save / manual)"),
+    vim.log.levels.INFO
+  )
+end
+
+function M.toggle_auto_render()
+  M.set_auto_render("toggle")
 end
 
 function M.toggle(bufnr)
@@ -59,6 +104,9 @@ end
 
 function M.clear(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if buf_states[bufnr] then
+    buf_states[bufnr].last_render_key = nil
+  end
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, NS_ID, 0, -1)
     if mermaid.get_namespace then
@@ -71,12 +119,41 @@ function M.clear(bufnr)
   end
 end
 
-function M.render(bufnr)
+function M.render(bufnr, force)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   if not M.is_enabled(bufnr) then return end
 
   local r_opts = (config.options and config.options.render) or {}
+  local m_opts = (config.options and config.options.mermaid) or {}
+  local active_renderer = mermaid.get_active_renderer and mermaid.get_active_renderer() or "internal"
+  local pp = package.loaded["super-markdown.preview_pane"]
+  local pp_open = (pp and pp.is_open and pp.is_open()) and true or false
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local render_key = string.format(
+    "%d:%s:%s:%s:%s:%s",
+    tick,
+    tostring(active_renderer),
+    tostring(pp_open),
+    tostring(skim.is_enabled(bufnr)),
+    tostring(m_opts.enabled ~= false),
+    tostring(m_opts.inline ~= false)
+  )
+
+  if not buf_states[bufnr] then
+    buf_states[bufnr] = { enabled = config.options.render.enabled }
+  end
+  if not force and buf_states[bufnr].last_render_key == render_key then
+    -- Buffer & render state unchanged: skip full re-render; only sync cached PNG placement if needed
+    if active_renderer == "mmdc" and not pp_open and mermaid.graphics and mermaid.graphics.sync_window then
+      local w = vim.fn.bufwinid(bufnr)
+      if w ~= -1 and vim.api.nvim_win_is_valid(w) then
+        mermaid.graphics.sync_window(w)
+      end
+    end
+    return
+  end
+  buf_states[bufnr].last_render_key = render_key
 
   -- Apply buffer window display settings
   local win = vim.fn.bufwinid(bufnr)
@@ -255,10 +332,13 @@ function M.attach(bufnr)
   M.render(bufnr)
 
   local group = vim.api.nvim_create_augroup("SuperMarkdownRender_" .. bufnr, { clear = true })
-  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWinEnter", "BufReadPost", "FileChangedShellPost" }, {
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWinEnter", "BufReadPost", "BufWritePost", "FileChangedShellPost" }, {
     group = group,
     buffer = bufnr,
-    callback = function()
+    callback = function(ev)
+      if (ev.event == "TextChanged" or ev.event == "TextChangedI") and not M.is_auto_render_enabled() then
+        return
+      end
       M.debounced_render(bufnr)
     end,
   })

@@ -4,10 +4,76 @@ local M = {}
 
 -- Active placements tracked per buffer: bufnr -> { [id] = placement }
 local placements_by_buf = {}
--- Currently rendered image IDs on screen per window: winid -> { [id] = { protocol = ... } }
+-- Currently rendered image IDs on screen per window: winid -> { [id] = { bufnr, protocol, png_path, row, col, cols, rows } }
 local active_win_images = {}
+-- Cached PNG metadata & base64 chunks: png_path -> { mtime_key, size, b64, chunks, px_w, px_h }
+local png_cache = {}
 local next_image_id = 40000
 local autocmd_group = nil
+
+--- Clear cached PNG bytes/base64/dimensions
+function M.clear_png_cache()
+  png_cache = {}
+end
+
+--- Load and cache PNG bytes, base64 chunks, and dimensions keyed by file mtime + size
+local function get_cached_png_data(png_path)
+  if not png_path or png_path == "" then
+    return nil
+  end
+  local stat = vim.uv.fs_stat(png_path)
+  if not stat or not stat.size or stat.size <= 0 then
+    png_cache[png_path] = nil
+    return nil
+  end
+  local mtime_key = string.format("%d:%d:%d", stat.mtime and stat.mtime.sec or 0, stat.mtime and stat.mtime.nsec or 0, stat.size)
+  local cached = png_cache[png_path]
+  if cached and cached.mtime_key == mtime_key then
+    return cached
+  end
+
+  local f = io.open(png_path, "rb")
+  if not f then
+    return nil
+  end
+  local png_bytes = f:read("*a")
+  f:close()
+  if not png_bytes or #png_bytes < 24 then
+    return nil
+  end
+
+  local px_w, px_h = nil, nil
+  if png_bytes:sub(1, 8) == "\137PNG\r\n\26\n" then
+    local b1, b2, b3, b4 = png_bytes:byte(17, 20)
+    local b5, b6, b7, b8 = png_bytes:byte(21, 24)
+    local w = ((b1 * 256 + b2) * 256 + b3) * 256 + b4
+    local h = ((b5 * 256 + b6) * 256 + b7) * 256 + b8
+    if w > 0 and h > 0 then
+      px_w, px_h = w, h
+    end
+  end
+
+  local b64 = vim.base64.encode(png_bytes)
+  local b64_chunks = {}
+  local chunk_size = 4096
+  local total_len = #b64
+  local pos = 1
+  while pos <= total_len do
+    table.insert(b64_chunks, b64:sub(pos, pos + chunk_size - 1))
+    pos = pos + chunk_size
+  end
+
+  cached = {
+    mtime_key = mtime_key,
+    size = #png_bytes,
+    b64 = b64,
+    chunks = b64_chunks,
+    px_w = px_w,
+    px_h = px_h,
+  }
+  png_cache[png_path] = cached
+  return cached
+end
 
 --- Detect whether the active terminal supports native inline graphics
 --- Supports WezTerm, Ghostty / libghostty, and Kitty.
@@ -22,6 +88,8 @@ function M.detect_terminal(env)
   if env.WEZTERM_EXECUTABLE ~= nil
     or env.WEZTERM_PANE ~= nil
     or env.WEZTERM_UNIX_SOCKET ~= nil
+    or env.WEZTERM_CONFIG_FILE ~= nil
+    or env.WEZTERM_CONFIG_DIR ~= nil
     or term_program:find("wezterm", 1, true) ~= nil
     or term:find("wezterm", 1, true) ~= nil then
     return "wezterm"
@@ -90,6 +158,14 @@ end
 function M.read_png_dimensions(png_path)
   if not png_path or png_path == "" then
     return nil, nil
+  end
+  local stat = vim.uv.fs_stat(png_path)
+  if stat and stat.size and stat.size >= 24 then
+    local mtime_key = string.format("%d:%d:%d", stat.mtime and stat.mtime.sec or 0, stat.mtime and stat.mtime.nsec or 0, stat.size)
+    local cached = png_cache[png_path]
+    if cached and cached.mtime_key == mtime_key then
+      return cached.px_w, cached.px_h
+    end
   end
   local f = io.open(png_path, "rb")
   if not f then
@@ -259,7 +335,8 @@ function M.write_tty(seq)
       return true
     end
   end
-  local tty = io.open("/dev/tty", "wb")
+  local tty_path = (vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1) and "CONOUT$" or "/dev/tty"
+  local tty = io.open(tty_path, "wb")
   if tty then
     tty:write(wrapped)
     tty:flush()
@@ -321,12 +398,18 @@ function M.clear_window(winid)
   if not active then
     return
   end
+  local had_iterm2 = false
   for id, info in pairs(active) do
     if info.protocol == "kitty" then
       M.write_tty(M.build_kitty_delete(id))
+    elseif info.protocol == "iterm2" then
+      had_iterm2 = true
     end
   end
   active_win_images[winid] = nil
+  if had_iterm2 and #vim.api.nvim_list_uis() > 0 then
+    pcall(vim.cmd, "redraw!")
+  end
 end
 
 --- Clear all registered placements and active terminal graphics for a buffer
@@ -387,6 +470,10 @@ function M.register_placement(bufnr, placement)
     col_offset = placement.col_offset or 2,
     cols = placement.cols or 40,
     rows = placement.rows or 12,
+    src_x = placement.src_x,
+    src_y = placement.src_y,
+    src_w = placement.src_w,
+    src_h = placement.src_h,
     protocol = protocol,
   }
   return id
@@ -399,7 +486,44 @@ function M.get_placements(bufnr)
   return placements_by_buf[bufnr] or {}
 end
 
+--- Build Kitty sequence from pre-chunked base64 data (with optional source-rectangle crop for zoom/pan)
+local function build_kitty_sequence_from_chunks(b64_chunks, opts)
+  local id = opts.id or 1
+  local row = math.max(1, math.floor(opts.row or 1))
+  local col = math.max(1, math.floor(opts.col or 1))
+  local cols = math.max(1, math.floor(opts.cols or 40))
+  local rows = math.max(1, math.floor(opts.rows or 12))
+
+  local crop_params = ""
+  if opts.src_w and opts.src_h and opts.src_w > 0 and opts.src_h > 0 then
+    crop_params = string.format(
+      ",x=%d,y=%d,w=%d,h=%d",
+      math.max(0, math.floor(opts.src_x or 0)),
+      math.max(0, math.floor(opts.src_y or 0)),
+      math.max(1, math.floor(opts.src_w)),
+      math.max(1, math.floor(opts.src_h))
+    )
+  end
+
+  local chunks = { string.format("\027[s\027[%d;%dH", row, col) }
+  local n = #b64_chunks
+  for i, part in ipairs(b64_chunks) do
+    local more = (i < n) and 1 or 0
+    if i == 1 then
+      table.insert(
+        chunks,
+        string.format("\027_Ga=T,f=100,t=d,i=%d,c=%d,r=%d%s,C=1,q=2,m=%d;%s\027\\", id, cols, rows, crop_params, more, part)
+      )
+    else
+      table.insert(chunks, string.format("\027_Gm=%d,q=2;%s\027\\", more, part))
+    end
+  end
+  table.insert(chunks, "\027[u")
+  return table.concat(chunks)
+end
+
 --- Synchronize and draw visible inline PNG placements for a window
+--- Skips redraw when visible placements are identical to what is already rendered.
 --- @param winid number|nil
 function M.sync_window(winid)
   winid = winid or vim.api.nvim_get_current_win()
@@ -409,10 +533,9 @@ function M.sync_window(winid)
   end
 
   local bufnr = vim.api.nvim_win_get_buf(winid)
-  M.clear_window(winid)
-
   local entries = placements_by_buf[bufnr]
   if not entries or vim.tbl_isempty(entries) then
+    M.clear_window(winid)
     return
   end
 
@@ -422,6 +545,7 @@ function M.sync_window(winid)
 
   local supported = M.is_supported()
   if not supported then
+    M.clear_window(winid)
     return
   end
 
@@ -433,50 +557,115 @@ function M.sync_window(winid)
   local win_bottom = win_top + win_h - 1
   local win_right = win_left + win_w - 1
 
-  active_win_images[winid] = {}
-
+  -- Compute desired visible placements first
+  local desired = {}
   for id, entry in pairs(entries) do
     local sp = vim.fn.screenpos(winid, entry.anchor_lnum, 1)
     if sp and sp.row and sp.row > 0 then
       local img_row = sp.row + (entry.row_offset or 1)
       local img_col = math.max(win_left, (sp.col or win_left) + (entry.col_offset or 0))
-      -- Only draw if the image fits within the visible window viewport
       if img_row >= win_top and (img_row + entry.rows - 1) <= win_bottom and img_col < win_right then
         local avail_cols = math.max(1, win_right - img_col)
         local draw_cols = math.min(entry.cols, avail_cols)
-        local f = io.open(entry.png_path, "rb")
-        if f then
-          local png_bytes = f:read("*a")
-          f:close()
-          if png_bytes and #png_bytes > 0 then
-            local seq
-            if entry.protocol == "iterm2" then
-              seq = M.build_iterm2_sequence(png_bytes, {
-                row = img_row,
-                col = img_col,
-                cols = draw_cols,
-                rows = entry.rows,
-              })
-            else
-              seq = M.build_kitty_sequence(png_bytes, {
-                id = id,
-                row = img_row,
-                col = img_col,
-                cols = draw_cols,
-                rows = entry.rows,
-              })
-            end
-            if M.write_tty(seq) then
-              active_win_images[winid][id] = {
-                bufnr = bufnr,
-                protocol = entry.protocol,
-              }
-            end
-          end
+        desired[id] = {
+          bufnr = bufnr,
+          protocol = entry.protocol,
+          png_path = entry.png_path,
+          row = img_row,
+          col = img_col,
+          cols = draw_cols,
+          rows = entry.rows,
+          src_x = entry.src_x,
+          src_y = entry.src_y,
+          src_w = entry.src_w,
+          src_h = entry.src_h,
+        }
+      end
+    end
+  end
+
+  local function same_placement(a, b)
+    return a and b
+      and a.png_path == b.png_path
+      and a.row == b.row
+      and a.col == b.col
+      and a.cols == b.cols
+      and a.rows == b.rows
+      and a.protocol == b.protocol
+      and a.src_x == b.src_x
+      and a.src_y == b.src_y
+      and a.src_w == b.src_w
+      and a.src_h == b.src_h
+  end
+
+  -- Fast-path: if every currently rendered image matches desired state, skip TTY writes completely
+  local prev = active_win_images[winid] or {}
+  local unchanged = true
+  for id, info in pairs(prev) do
+    if not same_placement(desired[id], info) then
+      unchanged = false
+      break
+    end
+  end
+  if unchanged then
+    for id, _ in pairs(desired) do
+      if not prev[id] then
+        unchanged = false
+        break
+      end
+    end
+  end
+  if unchanged then
+    return
+  end
+
+  -- Delete only images that scrolled off-screen or changed position/size/crop
+  local next_active = {}
+  for id, info in pairs(prev) do
+    if same_placement(desired[id], info) then
+      next_active[id] = info
+    elseif info.protocol == "kitty" then
+      M.write_tty(M.build_kitty_delete(id))
+    end
+  end
+
+  -- Transmit only new or moved images using cached base64 chunks
+  for id, d in pairs(desired) do
+    if not next_active[id] then
+      local cached = get_cached_png_data(d.png_path)
+      if cached and cached.b64 and #cached.b64 > 0 then
+        local seq
+        if d.protocol == "iterm2" then
+          seq = string.format(
+            "\027[s\027[%d;%dH\027]1337;File=inline=1;size=%d;width=%d;height=%d;preserveAspectRatio=1:%s\007\027[u",
+            d.row,
+            d.col,
+            cached.size,
+            d.cols,
+            d.rows,
+            cached.b64
+          )
+        else
+          seq = build_kitty_sequence_from_chunks(cached.chunks, {
+            id = id,
+            row = d.row,
+            col = d.col,
+            cols = d.cols,
+            rows = d.rows,
+            src_x = d.src_x,
+            src_y = d.src_y,
+            src_w = d.src_w,
+            src_h = d.src_h,
+          })
+        end
+        if M.write_tty(seq) then
+          next_active[id] = d
         end
       end
     end
   end
+
+  active_win_images[winid] = next_active
 end
 
 --- Sync all visible windows in the current tabpage

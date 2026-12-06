@@ -8,6 +8,7 @@ M.defaults = {
   -- In-buffer rendering options
   render = {
     enabled = true,
+    auto_render = true, -- automatically re-render on TextChanged/TextChangedI in edit mode (false = render on save/manual)
     conceallevel = 2,
     concealcursor = "nc", -- "nc" keeps rendered UI clean while navigating in normal mode, and reveals raw markdown in insert/visual mode
     headings = {
@@ -179,8 +180,8 @@ M.defaults = {
     mmdc = {
       cmd = "mmdc", -- command or path to mmdc CLI (string, e.g. "mmdc", "npx -y @mermaid-js/mermaid-cli", or table)
       args = {}, -- optional extra CLI flags passed to mmdc
-      theme = nil, -- nil inherits mermaid.theme ("neutral", "dark", "default", "forest")
-      background = "transparent", -- background passed to mmdc -b ("transparent", "#1e1e2e", "white", etc.)
+      theme = "dark", -- "dark", "light", "auto" (follows vim.o.background), "forest", "neutral", "default"
+      background = "auto", -- "auto" (#1e1e2e for dark, #ffffff for light), "transparent", or any CSS hex color
       scale = 2, -- HiDPI scale factor passed to mmdc -s
       width = nil, -- optional pixel width passed to mmdc -w
       height = nil, -- optional pixel height passed to mmdc -H
@@ -188,6 +189,7 @@ M.defaults = {
       puppeteer_config = nil, -- optional puppeteer JSON config file passed to mmdc -p
       max_rows = 20, -- max terminal rows reserved for inline PNG diagrams
       max_cols = nil, -- max terminal cols (nil = auto-fit window width)
+      output_dir = ".mmdc", -- project-local folder to save rendered PNG files (nil/false to use nvim cache dir)
       protocol = "auto", -- "auto" (kitty graphics protocol for ghostty/libghostty/kitty/wezterm), "kitty", "iterm2"
       terminals = { "wezterm", "ghostty", "kitty" }, -- terminals allowed to enable mmdc inline PNG rendering
     },
@@ -301,6 +303,8 @@ M.defaults = {
   -- Keybindings
   keymaps = {
     toggle_render = "<leader>mr",
+    toggle_auto_render = "<leader>mA",
+    toggle_scroll_sync = "<leader>mY",
     toggle_focus = "<leader>mf",
     toggle_skim = "<leader>msm",
     toggle_sticky = "<leader>mH",
@@ -309,6 +313,7 @@ M.defaults = {
     toggle_zen = "<leader>mz",
     preview_pane = "<leader>mv",
     web_preview = "<leader>mW",
+    web_preview_side = "<leader>mB",
     open_vscode = "<leader>mC",
     toggle_editor = "<leader>me",
     reader_mode = "<leader>mV",

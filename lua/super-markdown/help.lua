@@ -30,9 +30,12 @@ local function build_sections(context)
   local k_sidebar = km.toc_sidebar or "<leader>ms"
   local k_toc = km.toc or "<leader>mo"
   local k_render = km.toggle_render or "<leader>mr"
+  local k_auto_render = km.toggle_auto_render or "<leader>mA"
+  local k_scroll_sync = km.toggle_scroll_sync or "<leader>mY"
   local k_mmd_toggle = km.toggle_mermaid_renderer or "<leader>mm"
   local k_mmd_preview = km.mermaid_preview or "<leader>mp"
   local k_web = km.web_preview or "<leader>mW"
+  local k_web_side = km.web_preview_side or "<leader>mB"
   local k_editor = km.toggle_editor or "<leader>me"
   local k_auto = km.auto_refresh or "<leader>ma"
   local k_sticky = km.toggle_sticky or "<leader>mH"
@@ -83,6 +86,9 @@ local function build_sections(context)
       { "a / " .. k_auto, "Toggle Interval Auto-Refresh" },
       { "r", "Force refresh & check disk changes" },
       { k_mmd_toggle, "Cycle Mermaid Renderer (Termaid / Internal / MMDC PNG)" },
+      { "= / _ / z0", "Zoom In / Zoom Out / Reset Mermaid Diagrams" },
+      { "p / " .. k_mmd_preview, "Open Mermaid Diagram in Floating Zoom/Pan Preview" },
+      { "b", "Open Mermaid PNG (.mmdc/) in Dedicated Buffer" },
       { "gx", "Follow link under cursor" },
       { "Double-Click", "Jump to editable source buffer at clicked line" },
       { "q / <Esc>", "Close Live Preview Pane" },
@@ -98,9 +104,12 @@ local function build_sections(context)
       { k_reader, "Enter Reader Mode (Viewer + TOC Sidebar)" },
       { k_sidebar .. " / " .. k_toc, "Toggle TOC Sidebar / Open TOC Picker" },
       { k_render, "Toggle In-Buffer Visual Rendering" },
+      { k_auto_render, "Toggle Edit Auto-Render (Live vs Save/Manual)" },
+      { k_scroll_sync, "Toggle/Cycle Scroll Sync (Both/Src/Prv/Off)" },
       { k_mmd_toggle, "Cycle Mermaid Renderer (Termaid / Internal / MMDC PNG)" },
       { k_mmd_preview, "Open Floating Mermaid Preview" },
       { k_web, "Open Live Browser Preview (Mermaid.js + Diff)" },
+      { k_web_side, "Open Vellum-Style Side-by-Side Browser Preview" },
       { k_focus .. " / " .. k_zen, "Toggle Focus Mode / Zen Mode" },
       { k_sticky, "Toggle Sticky Stacked Headers" },
       { k_checkbox, "Toggle Task Checkbox" },
@@ -109,12 +118,35 @@ local function build_sections(context)
     },
   }
 
-  if context == "viewer" or context == "preview" then
-    return { viewer_sec, sidebar_sec, editor_sec }
+  local mermaid_sec = {
+    id = "mermaid",
+    title = "󰡷 Mermaid Preview Shortcuts",
+    items = {
+      { "+ / = / -", "Zoom In / Zoom Out (PNG & ASCII)" },
+      { "h / j / k / l / Arrows", "Pan Across Large Diagrams / Zoomed PNGs" },
+      { "0", "Reset Zoom & Pan to 100%" },
+      { "b", "Open .mmdc/*.png Image in Dedicated Buffer" },
+      { "t / " .. k_mmd_toggle, "Cycle Mermaid Renderer (Termaid / Internal / MMDC PNG)" },
+      { "T", "Toggle mmdc PNG Theme (Dark ↔ Light)" },
+      { "a", "Toggle Image (PNG) ↔ ASCII View" },
+      { "r", "Force Re-render & Clear Diagram Cache" },
+      { "s", "Open Full Live Preview Pane Split" },
+      { "w", "Open Live Browser Preview (Mermaid.js)" },
+      { "v", "Open in VS Code Preview" },
+      { "o", "Open Rendered PNG/SVG in External Viewer" },
+      { "q / <Esc>", "Close Mermaid Preview" },
+      { "?", "Toggle this help popup" },
+    },
+  }
+
+  if context == "mermaid" then
+    return { mermaid_sec, viewer_sec, sidebar_sec, editor_sec }
+  elseif context == "viewer" or context == "preview" then
+    return { viewer_sec, mermaid_sec, sidebar_sec, editor_sec }
   elseif context == "editor" then
-    return { editor_sec, viewer_sec, sidebar_sec }
+    return { editor_sec, viewer_sec, mermaid_sec, sidebar_sec }
   else
-    return { sidebar_sec, viewer_sec, editor_sec }
+    return { sidebar_sec, viewer_sec, mermaid_sec, editor_sec }
   end
 end
 

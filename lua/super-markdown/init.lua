@@ -163,6 +163,8 @@ function M.setup_buffer_keymaps(bufnr)
   end
 
   bmap("n", km.toggle_render, M.toggle, "Toggle in-buffer render")
+  bmap("n", km.toggle_auto_render, M.auto_render, "Toggle Edit Auto-Render (Live vs Save/Manual)")
+  bmap("n", km.toggle_scroll_sync, M.toggle_scroll_sync, "Toggle/Cycle Preview Scroll Sync")
   bmap("n", km.toggle_focus, M.focus_toggle, "Toggle Focus Mode (Highlight Active Block, Dim Others)")
   bmap("n", km.toggle_skim, M.skim_toggle, "Toggle Executive Skim Mode (Prose Dimmer)")
   bmap("n", km.toggle_sticky, M.sticky_toggle, "Toggle Sticky Stacked Headers (Context Stack at Window Top)")
@@ -171,6 +173,7 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.toggle_zen, M.zen, "Toggle Reading Focus Zoom (Maximize Buffer Width)")
   bmap("n", km.preview_pane, M.preview_pane, "Toggle Live Read-Only Side Preview Pane")
   bmap("n", km.web_preview, M.web_preview, "Open Live Browser Preview (Mermaid.js + Diff)")
+  bmap("n", km.web_preview_side, M.web_preview_side, "Open Vellum-Style Side-by-Side Browser Preview")
   bmap("n", km.open_vscode, M.open_vscode, "Open Current Markdown File in VS Code")
   bmap("n", km.toggle_editor, M.toggle_editor, "Toggle Edit Mode Split Visibility (Hide/Show Editor)")
   bmap("n", km.reader_mode, M.reader_mode, "Enter Reader Mode (Hide Editor + Open Preview & TOC Sidebar)")
@@ -321,14 +324,18 @@ end
 
 -- Public API
 M.toggle = render.toggle
+M.auto_render = render.set_auto_render
+M.toggle_auto_render = render.toggle_auto_render
 M.preview_pane = preview_pane.toggle
 M.web_preview = web_preview.start
+M.web_preview_side = web_preview.start_side_by_side
 M.web_preview_stop = web_preview.stop
 M.web_preview_toggle = web_preview.toggle
 M.open_vscode = web_preview.open_in_vscode
 M.preview_open = preview_pane.open
 M.preview_close = preview_pane.close
 M.preview_sync = preview_pane.set_sync
+M.toggle_scroll_sync = preview_pane.set_sync
 M.auto_refresh = preview_pane.set_auto_refresh
 M.toggle_editor = preview_pane.toggle_editor
 M.hide_editor = preview_pane.hide_editor
@@ -340,6 +347,10 @@ M.toc = toc_picker.open
 M.toc_sidebar = toc_sidebar.toggle
 M.toc_sidebar_pos = toc_sidebar.set_position
 M.mermaid_preview = mermaid.preview_under_cursor
+M.mermaid_export = mermaid.export_pngs
+M.mermaid_open_buffer = mermaid.open_under_cursor_in_buffer
+M.set_mermaid_theme = mermaid.mmdc.set_theme
+M.toggle_mermaid_theme = mermaid.mmdc.toggle_theme
 M.toggle_mermaid_renderer = mermaid.toggle_renderer
 M.set_mermaid_renderer = mermaid.set_renderer
 M.select_mermaid_renderer = mermaid.select_renderer

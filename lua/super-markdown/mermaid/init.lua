@@ -18,6 +18,12 @@ local diagram_cache = {} -- key (renderer:hash) -> virt_lines
 function M.clear_cache()
   diagram_cache = {}
   mmdc.clear_cache()
+  if termaid.clear_cache then
+    termaid.clear_cache()
+  end
+  if graphics.clear_png_cache then
+    graphics.clear_png_cache()
+  end
 end
 
 function M.get_active_renderer()
@@ -180,6 +186,7 @@ function M.get_blocks(bufnr)
     elseif in_block and line:match("^%s*```%s*$") then
       in_block = false
       table.insert(blocks, {
+        index = #blocks + 1,
         start_lnum = start_lnum,
         end_lnum = lnum,
         code = table.concat(code_lines, "\n"),
@@ -219,14 +226,46 @@ function M.get_block_at_cursor(bufnr)
   return nil
 end
 
-function M.preview_under_cursor()
-  local block = M.get_block_at_cursor()
+function M.preview_under_cursor(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local block = M.get_block_at_cursor(bufnr)
   if not block then
     vim.notify("SuperMarkdown: No Mermaid diagram block found in buffer", vim.log.levels.WARN)
     return
   end
 
-  preview.open(block.code)
+  preview.open(block.code, { bufnr = bufnr, diagram_index = block.index })
+end
+
+function M.export_pngs(bufnr)
+  return mmdc.export_buffer(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.open_under_cursor_in_buffer(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local block = M.get_block_at_cursor(bufnr)
+  if not block then
+    vim.notify("SuperMarkdown: No Mermaid diagram block found in buffer", vim.log.levels.WARN)
+    return
+  end
+  local m_opts = { bufnr = bufnr, diagram_index = block.index }
+  local cached = mmdc.get_cached_png(block.code, m_opts)
+  if cached then
+    preview.open_png_in_buffer(cached, { split = "tab" })
+    return
+  end
+  if not mmdc.is_available() then
+    vim.notify("SuperMarkdown: 'mmdc' CLI is not installed — cannot generate PNG.", vim.log.levels.WARN)
+    return
+  end
+  vim.notify("SuperMarkdown: Rendering Mermaid PNG to .mmdc/ ...", vim.log.levels.INFO)
+  mmdc.compile(block.code, m_opts, function(err, res)
+    if not err and res and res.png then
+      preview.open_png_in_buffer(res.png, { split = "tab" })
+    else
+      vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+    end
+  end)
 end
 
 --- Render all Mermaid diagrams automatically in line into the buffer
@@ -261,17 +300,19 @@ function M.render_inline(bufnr, ns_id, opts)
     local virt_lines = nil
 
     if active_renderer == "mmdc" then
-      local cached_png = mmdc.get_cached_png(code)
+      local mmdc_opts = { bufnr = bufnr, diagram_index = b_idx }
+      local cached_png = mmdc.get_cached_png(code, mmdc_opts)
       if cached_png then
         local winid = vim.fn.bufwinid(bufnr)
         local win_w = (winid ~= -1 and vim.api.nvim_win_is_valid(winid)) and vim.api.nvim_win_get_width(winid) or 80
         local max_cols = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_cols) or math.max(24, win_w - 6)
         local max_rows = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_rows) or 20
         local dims = graphics.calc_image_cells(cached_png, max_cols, max_rows)
+        local rel_png = vim.fn.fnamemodify(cached_png, ":.")
 
         local dim_label = (dims.px_width and dims.px_height)
-          and string.format("󰡷 Mermaid PNG [mmdc · %dx%d]", dims.px_width, dims.px_height)
-          or "󰡷 Mermaid PNG [mmdc]"
+          and string.format("󰡷 %s [mmdc · %dx%d]", rel_png, dims.px_width, dims.px_height)
+          or ("󰡷 " .. rel_png .. " [mmdc]")
         virt_lines = { { { "  " .. dim_label, "SuperMarkdownMermaidReady" } } }
         for _ = 1, dims.rows do
           table.insert(virt_lines, { { "", "None" } })
@@ -290,9 +331,9 @@ function M.render_inline(bufnr, ns_id, opts)
         end
       else
         virt_lines = {
-          { { "  󰡷 Rendering Mermaid PNG via mmdc...", "SuperMarkdownMermaidReady" } },
+          { { "  󰡷 Rendering Mermaid PNG to .mmdc/ via mmdc...", "SuperMarkdownMermaidReady" } },
         }
-        mmdc.compile(code, nil, function(err, res)
+        mmdc.compile(code, mmdc_opts, function(err, res)
           if not vim.api.nvim_buf_is_valid(bufnr) then
             return
           end
@@ -401,7 +442,7 @@ end
 function M.render_status(bufnr)
   local ok_r, r_mod = pcall(require, "super-markdown.render")
   if ok_r and r_mod.is_enabled(bufnr) then
-    r_mod.render(bufnr)
+    r_mod.render(bufnr, true)
   else
     M.render_inline(bufnr, NS_ID)
   end

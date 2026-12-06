@@ -5,6 +5,7 @@ local M = {}
 --- Resolved path or command to run termaid
 local _cached_cmd = nil
 local _cached_available = nil
+local _render_cache = {}
 
 --- Highlight mapping for termaid's styled-json tokens
 local STYLE_MAP = {
@@ -101,10 +102,11 @@ function M.get_command()
   return _cached_cmd
 end
 
---- Clear cached command (e.g. after install or config change)
+--- Clear cached command and rendered diagram cache (e.g. after install or config change)
 function M.clear_cache()
   _cached_cmd = nil
   _cached_available = nil
+  _render_cache = {}
 end
 
 --- Check if termaid is installed and executable
@@ -210,6 +212,12 @@ function M.render(mermaid_code, opts)
     end
   end
 
+  local cache_key = vim.fn.sha256(table.concat(args, "\0") .. "\0" .. (mermaid_code or ""))
+  local cached = _render_cache[cache_key]
+  if cached then
+    return true, cached
+  end
+
   local res = vim.system(args, { stdin = mermaid_code }):wait(3500)
   if res.code ~= 0 or not res.stdout or res.stdout == "" then
     return false, {
@@ -239,12 +247,14 @@ function M.render(mermaid_code, opts)
       table.insert(text_lines, table.concat(text_parts))
     end
 
-    return true, {
+    local out = {
       virt_lines = virt_lines,
       text_lines = text_lines,
       is_styled = true,
       raw_json = data,
     }
+    _render_cache[cache_key] = out
+    return true, out
   else
     -- Plain text output
     local text_lines = vim.split(res.stdout:gsub("\r\n", "\n"), "\n")
@@ -263,11 +273,13 @@ function M.render(mermaid_code, opts)
       end
     end
 
-    return true, {
+    local out = {
       virt_lines = virt_lines,
       text_lines = text_lines,
       is_styled = false,
     }
+    _render_cache[cache_key] = out
+    return true, out
   end
 end
 

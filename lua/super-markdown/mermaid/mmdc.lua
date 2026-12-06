@@ -23,6 +23,97 @@ local function get_cache_dir()
   return dir
 end
 
+--- Resolve output directory for rendered PNGs (defaults to `<project_root>/.mmdc`)
+--- @param bufnr number|nil
+--- @return string dir, boolean is_project_dir
+function M.resolve_output_dir(bufnr)
+  local m_opts = (config.options.mermaid and config.options.mermaid.mmdc) or {}
+  local out_dir = m_opts.output_dir
+  if out_dir == nil then
+    out_dir = ".mmdc"
+  end
+  if not out_dir or out_dir == "" then
+    return get_cache_dir(), false
+  end
+
+  local base_dir = nil
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    local buf_name = vim.api.nvim_buf_get_name(bufnr)
+    if buf_name and buf_name ~= "" then
+      local root = vim.fs.root and vim.fs.root(buf_name, ".git") or nil
+      base_dir = root or vim.fn.fnamemodify(buf_name, ":p:h")
+    end
+  end
+  if not base_dir or base_dir == "" then
+    base_dir = vim.fn.getcwd()
+  end
+
+  local dir
+  if out_dir:sub(1, 1) == "/" or out_dir:match("^%a:[/\\]") then
+    dir = out_dir
+  else
+    dir = base_dir:gsub("[/\\]+$", "") .. "/" .. out_dir
+  end
+  if vim.fn.isdirectory(dir) == 0 then
+    pcall(vim.fn.mkdir, dir, "p")
+  end
+  if vim.fn.isdirectory(dir) == 1 then
+    return dir, true
+  end
+  return get_cache_dir(), false
+end
+
+local function read_hashes(dir)
+  local path = dir .. "/.hashes.json"
+  local f = io.open(path, "r")
+  if not f then
+    return {}
+  end
+  local raw = f:read("*a")
+  f:close()
+  local ok, data = pcall(vim.json.decode, raw or "")
+  return (ok and type(data) == "table") and data or {}
+end
+
+local function write_hashes(dir, map)
+  local path = dir .. "/.hashes.json"
+  local ok, encoded = pcall(vim.json.encode, map)
+  if not ok then
+    return
+  end
+  local f = io.open(path, "w")
+  if f then
+    f:write(encoded)
+    f:close()
+  end
+end
+
+--- Resolve target PNG path for a Mermaid diagram (human-readable name in `.mmdc/` when tied to a markdown file)
+--- @param mermaid_code string
+--- @param opts table|nil { bufnr?, diagram_index?, ... }
+--- @return string png_path, string hash, string out_dir, string filename
+function M.resolve_png_path(mermaid_code, opts)
+  opts = opts or {}
+  local hash = M.cache_key(mermaid_code, opts)
+  local out_dir, is_project = M.resolve_output_dir(opts.bufnr)
+  local filename
+  if is_project and opts.bufnr and vim.api.nvim_buf_is_valid(opts.bufnr) then
+    local buf_name = vim.api.nvim_buf_get_name(opts.bufnr)
+    if buf_name and buf_name ~= "" then
+      local stem = vim.fn.fnamemodify(buf_name, ":t:r"):gsub("[^%w%-%_]", "_")
+      if opts.diagram_index then
+        filename = string.format("%s_diagram_%d.png", stem, opts.diagram_index)
+      else
+        filename = string.format("%s_%s.png", stem, hash:sub(1, 8))
+      end
+    end
+  end
+  if not filename then
+    filename = string.format("%s.png", hash:sub(1, 12))
+  end
+  return out_dir .. "/" .. filename, hash, out_dir, filename
+end
+
 --- Resolve the best command table to invoke mmdc (@mermaid-js/mermaid-cli)
 --- @return string[] cmd
 function M.get_command()
@@ -77,11 +168,17 @@ function M.get_command()
     end
   end
 
-  -- 4. Common local install locations
+  -- 4. Common local install locations (Linux, macOS, Windows npm global)
   local local_candidates = {
     vim.fn.expand("~/.local/bin/mmdc"),
     vim.fn.getcwd() .. "/node_modules/.bin/mmdc",
+    vim.fn.getcwd() .. "/node_modules/.bin/mmdc.cmd",
   }
+  if vim.env.APPDATA and vim.env.APPDATA ~= "" then
+    table.insert(local_candidates, vim.env.APPDATA .. "\\npm\\mmdc.cmd")
+    table.insert(local_candidates, vim.env.APPDATA .. "/npm/mmdc.cmd")
+  end
+  table.insert(local_candidates, vim.fn.expand("~/AppData/Roaming/npm/mmdc.cmd"))
   for _, path in ipairs(local_candidates) do
     if vim.fn.executable(path) == 1 then
       _cached_cmd = { path }
@@ -138,14 +235,71 @@ function M.can_render(env)
   return true, term_type
 end
 
---- Resolve merged mmdc options
+--- Get current configured mmdc PNG theme ("dark" | "light" | "forest" | "neutral" | "default")
+function M.get_theme()
+  local mermaid_opts = config.options.mermaid or {}
+  local m_opts = mermaid_opts.mmdc or {}
+  local raw = m_opts.theme or mermaid_opts.theme or "dark"
+  if raw == "auto" then
+    return (vim.o.background == "light") and "light" or "dark"
+  end
+  return tostring(raw):lower()
+end
+
+--- Set or toggle mmdc PNG theme ("dark" | "light" | "auto" | "forest" | "neutral" | "default" | "toggle")
+function M.set_theme(theme)
+  config.options.mermaid = config.options.mermaid or {}
+  config.options.mermaid.mmdc = config.options.mermaid.mmdc or {}
+  if not theme or theme == "" or theme == "toggle" then
+    local cur = M.get_theme()
+    theme = (cur == "dark") and "light" or "dark"
+  else
+    theme = tostring(theme):lower()
+  end
+  local valid = { dark = true, light = true, auto = true, default = true, forest = true, neutral = true }
+  if not valid[theme] then
+    vim.notify("SuperMarkdown: Invalid mmdc theme '" .. theme .. "' (use: dark, light, auto, forest, neutral, default)", vim.log.levels.WARN)
+    return false
+  end
+  config.options.mermaid.mmdc.theme = theme
+  if graphics.clear_png_cache then
+    graphics.clear_png_cache()
+  end
+  local active = M.get_theme()
+  vim.notify(string.format("SuperMarkdown: Mermaid PNG theme ➔ %s 󰡷", active), vim.log.levels.INFO)
+  local pp = package.loaded["super-markdown.preview_pane"]
+  if pp and pp.is_open and pp.is_open() then
+    pp.refresh(true)
+  end
+  local mmd = package.loaded["super-markdown.mermaid"]
+  if mmd and mmd.render_status then
+    pcall(mmd.render_status, vim.api.nvim_get_current_buf())
+  end
+  return true
+end
+
+function M.toggle_theme()
+  return M.set_theme("toggle")
+end
+
+--- Resolve merged mmdc options (maps "light" -> CLI "-t default" + "#ffffff", "dark" -> "-t dark" + "#1e1e2e")
 local function resolve_opts(opts)
   opts = opts or {}
   local mermaid_opts = config.options.mermaid or {}
   local m_opts = mermaid_opts.mmdc or {}
+  local theme_pref = opts.theme or M.get_theme()
+  if theme_pref == "auto" then
+    theme_pref = (vim.o.background == "light") and "light" or "dark"
+  end
+  local cli_theme = (theme_pref == "light") and "default" or theme_pref
+  local bg = opts.background or m_opts.background or "auto"
+  if bg == "auto" or bg == "" then
+    bg = (theme_pref == "light" or theme_pref == "default" or theme_pref == "neutral") and "#ffffff" or "#1e1e2e"
+  end
   return {
-    theme = opts.theme or m_opts.theme or mermaid_opts.theme or "dark",
-    background = opts.background or m_opts.background or "transparent",
+    theme = cli_theme,
+    theme_label = theme_pref,
+    background = bg,
     scale = opts.scale or m_opts.scale or 2,
     width = opts.width or m_opts.width,
     height = opts.height or m_opts.height,
@@ -182,10 +336,16 @@ end
 --- @param opts table|nil
 --- @return string|nil png_path, string hash
 function M.get_cached_png(mermaid_code, opts)
-  local hash = M.cache_key(mermaid_code, opts)
-  local cache_dir = get_cache_dir()
-  local png_path = string.format("%s/%s.png", cache_dir, hash)
+  local png_path, hash, out_dir, filename = M.resolve_png_path(mermaid_code, opts)
   if vim.fn.filereadable(png_path) == 1 and vim.fn.getfsize(png_path) > 0 then
+    local hashes = read_hashes(out_dir)
+    -- For index-named files (e.g. README_diagram_1.png), verify content hash matches
+    if filename:match("_diagram_%d+%.png$") then
+      if hashes[filename] == hash then
+        return png_path, hash
+      end
+      return nil, hash
+    end
     return png_path, hash
   end
   return nil, hash
@@ -300,10 +460,9 @@ function M.compile(mermaid_code, opts, callback)
     end
   end
 
-  local cache_dir = get_cache_dir()
-  local mmd_path = string.format("%s/%s.mmd", cache_dir, hash)
-  local png_path = string.format("%s/%s.png", cache_dir, hash)
-  local tmp_png = string.format("%s/%s.tmp.%d.png", cache_dir, hash, vim.fn.getpid())
+  local png_path, _, out_dir, filename = M.resolve_png_path(mermaid_code, opts)
+  local mmd_path = string.format("%s/.%s.tmp.%d.mmd", out_dir, hash:sub(1, 12), vim.fn.getpid())
+  local tmp_png = string.format("%s/.%s.tmp.%d.png", out_dir, hash:sub(1, 12), vim.fn.getpid())
 
   local f = io.open(mmd_path, "w")
   if not f then
@@ -317,12 +476,16 @@ function M.compile(mermaid_code, opts, callback)
 
   local ok_sys, err_sys = pcall(vim.system, args, {}, function(obj)
     vim.schedule(function()
+      pcall(os.remove, mmd_path)
       if obj.code == 0 and vim.fn.filereadable(tmp_png) == 1 and vim.fn.getfsize(tmp_png) > 0 then
         pcall(os.remove, png_path)
         local renamed = os.rename(tmp_png, png_path)
         if not renamed then
           pcall(vim.fn.rename, tmp_png, png_path)
         end
+        local hashes = read_hashes(out_dir)
+        hashes[filename] = hash
+        write_hashes(out_dir, hashes)
         local w, h = graphics.read_png_dimensions(png_path)
         finish(nil, {
           png = png_path,
@@ -341,8 +504,70 @@ function M.compile(mermaid_code, opts, callback)
   end)
 
   if not ok_sys then
+    pcall(os.remove, mmd_path)
     pcall(os.remove, tmp_png)
     finish("Failed to spawn mmdc: " .. tostring(err_sys), nil)
+  end
+end
+
+--- Export all Mermaid diagrams in a markdown buffer as PNG files into `<project>/.mmdc/`
+--- @param bufnr number|nil
+--- @param callback fun(results: table)|nil
+function M.export_buffer(bufnr, callback)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  if not M.is_available() then
+    vim.notify("SuperMarkdown: 'mmdc' CLI is not installed or not found in PATH.", vim.log.levels.WARN)
+    return
+  end
+  local mermaid_init = require("super-markdown.mermaid")
+  local blocks = mermaid_init.get_blocks(bufnr)
+  if #blocks == 0 then
+    vim.notify("SuperMarkdown: No Mermaid diagrams found in buffer.", vim.log.levels.WARN)
+    return
+  end
+
+  local out_dir = M.resolve_output_dir(bufnr)
+  local total = #blocks
+  local done = 0
+  local rendered = 0
+  local cached_n = 0
+  local failed = 0
+  local results = {}
+
+  vim.notify(string.format("SuperMarkdown: Exporting %d Mermaid diagram(s) to %s ...", total, out_dir), vim.log.levels.INFO)
+
+  for idx, block in ipairs(blocks) do
+    M.compile(block.code, { bufnr = bufnr, diagram_index = idx }, function(err, res)
+      done = done + 1
+      if not err and res and res.png then
+        if res.cached then
+          cached_n = cached_n + 1
+        else
+          rendered = rendered + 1
+        end
+        results[idx] = res.png
+      else
+        failed = failed + 1
+      end
+      if done == total then
+        local msg = string.format(
+          "SuperMarkdown: Exported %d/%d Mermaid PNGs to %s (%d rendered, %d cached%s)",
+          rendered + cached_n,
+          total,
+          out_dir,
+          rendered,
+          cached_n,
+          failed > 0 and (", " .. failed .. " failed") or ""
+        )
+        vim.notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        if callback then
+          pcall(callback, results)
+        end
+      end
+    end)
   end
 end
 

@@ -22,6 +22,53 @@ local source_to_preview = {}
 local preview_to_source = {}
 local current_out_meta = {}
 local mermaid_cache = {}
+local mermaid_zoom = 1.0
+
+function M.get_mermaid_zoom()
+  return mermaid_zoom
+end
+
+function M.zoom_mermaid(delta)
+  mermaid_zoom = math.max(0.5, math.min(3.0, math.floor((mermaid_zoom + (delta or 0.25)) * 100 + 0.5) / 100))
+  M.refresh(true)
+  vim.notify(string.format("SuperMarkdown: Viewer Mermaid Zoom ➔ %d%%", math.floor(mermaid_zoom * 100 + 0.5)), vim.log.levels.INFO)
+end
+
+function M.reset_mermaid_zoom()
+  mermaid_zoom = 1.0
+  M.refresh(true)
+  vim.notify("SuperMarkdown: Viewer Mermaid Zoom ➔ 100%", vim.log.levels.INFO)
+end
+
+local function find_mermaid_at_preview_cursor()
+  if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
+    return nil
+  end
+  local p_row = vim.api.nvim_win_get_cursor(preview_win)[1]
+  local meta = current_out_meta and current_out_meta[p_row]
+  if meta and meta.mermaid_code then
+    return meta.mermaid_code, meta.mermaid_index, meta.mermaid_png
+  end
+  -- Otherwise search nearest mermaid block in source_buf
+  if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+    local mermaid_init = require("super-markdown.mermaid")
+    local blocks = mermaid_init.get_blocks(source_buf)
+    if #blocks > 0 then
+      local s_line = (preview_to_source and preview_to_source[p_row]) or 1
+      local best = blocks[1]
+      local best_dist = math.abs(s_line - best.start_lnum)
+      for idx = 2, #blocks do
+        local d = math.abs(s_line - blocks[idx].start_lnum)
+        if d < best_dist then
+          best_dist = d
+          best = blocks[idx]
+        end
+      end
+      return best.code, best.index, nil
+    end
+  end
+  return nil
+end
 local is_syncing = false
 local last_synced_s_top = nil
 local last_synced_s_cursor = nil
@@ -770,6 +817,7 @@ function M.compile_document(bufnr, win_width)
   local out_meta = {}
   local s2p = {}
   local p2s = {}
+  local mermaid_block_idx = 0
 
   local function push_line(text, src_lnum, meta)
     meta = meta or {}
@@ -812,23 +860,30 @@ function M.compile_document(bufnr, win_width)
 
       if lang_clean == "mermaid" or lang_clean == "mmd" then
         -- Render Mermaid diagram directly in the preview buffer (hiding raw code!)
-        -- Include active renderer and window width in cache key so resizing re-renders diagram layout to fit
+        -- Include active renderer, zoom, and window width in cache key so resizing/zooming re-renders to fit
+        mermaid_block_idx = mermaid_block_idx + 1
         local code = table.concat(code_lines, "\n")
         local inner_max_w = math.max(28, win_width - 8)
+        local zoomed_max_w = math.max(28, math.floor(inner_max_w * mermaid_zoom + 0.5))
         local mermaid_init = require("super-markdown.mermaid")
         local active_renderer = mermaid_init.get_active_renderer and mermaid_init.get_active_renderer() or "internal"
-        local hash = vim.fn.sha256(active_renderer .. ":" .. code .. ":" .. tostring(inner_max_w))
+        local hash = vim.fn.sha256(active_renderer .. ":" .. code .. ":" .. tostring(zoomed_max_w))
         local diagram_lines = nil
         local mmdc_placement = nil
+        local mmdc_png_path = nil
 
         if active_renderer == "mmdc" then
           local mmdc_mod = require("super-markdown.mermaid.mmdc")
           local gfx_mod = require("super-markdown.mermaid.graphics")
-          local cached_png = mmdc_mod.get_cached_png(code)
+          local mmdc_opts = { bufnr = bufnr, diagram_index = mermaid_block_idx }
+          local cached_png = mmdc_mod.get_cached_png(code, mmdc_opts)
           if cached_png then
-            local max_cols = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_cols) or inner_max_w
-            local max_rows = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_rows) or 20
-            local dims = gfx_mod.calc_image_cells(cached_png, math.min(inner_max_w, max_cols), max_rows)
+            mmdc_png_path = cached_png
+            local base_cols = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_cols) or inner_max_w
+            local base_rows = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_rows) or 20
+            local max_cols = math.max(16, math.min(inner_max_w, math.floor(base_cols * mermaid_zoom + 0.5)))
+            local max_rows = math.max(6, math.floor(base_rows * mermaid_zoom + 0.5))
+            local dims = gfx_mod.calc_image_cells(cached_png, max_cols, max_rows)
             diagram_lines = {}
             for _ = 1, dims.rows do
               table.insert(diagram_lines, "")
@@ -839,10 +894,12 @@ function M.compile_document(bufnr, win_width)
               rows = dims.rows,
             }
           else
-            diagram_lines = { "Rendering Mermaid PNG via mmdc..." }
-            mmdc_mod.compile(code, nil, function(err, res)
+            diagram_lines = { "Rendering Mermaid PNG to .mmdc/ via mmdc..." }
+            mmdc_mod.compile(code, mmdc_opts, function(err, res)
               if not err and res and res.png and M.is_open() then
-                M.refresh()
+                M.refresh(true)
+              elseif err then
+                vim.notify("SuperMarkdown: " .. tostring(err), vim.log.levels.WARN)
               end
             end)
           end
@@ -851,14 +908,14 @@ function M.compile_document(bufnr, win_width)
           if not diagram_lines then
             if active_renderer == "termaid" then
               local termaid = require("super-markdown.mermaid.termaid")
-              local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, { max_width = inner_max_w })
+              local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, { max_width = zoomed_max_w })
               local ok, t_res = termaid.render(code, t_opts)
               if ok and t_res and t_res.text_lines and #t_res.text_lines > 0 then
                 diagram_lines = t_res.text_lines
               end
             end
             if not diagram_lines then
-              diagram_lines = ascii.render(code, { max_width = inner_max_w, bare = true })
+              diagram_lines = ascii.render(code, { max_width = zoomed_max_w, bare = true })
             end
             mermaid_cache[hash] = diagram_lines
           end
@@ -872,7 +929,9 @@ function M.compile_document(bufnr, win_width)
           end
         end
         local box_inner_w = math.max(diag_w + 2, math.min(inner_max_w, math.max(44, win_width - 8)))
-        local title_badge = string.format("󰡷 Mermaid Diagram (Live Preview: %s)", active_renderer)
+        local zoom_tag = (mermaid_zoom ~= 1.0) and string.format(" · %d%%", math.floor(mermaid_zoom * 100 + 0.5)) or ""
+        local file_tag = mmdc_png_path and (" · " .. vim.fn.fnamemodify(mmdc_png_path, ":.")) or ""
+        local title_badge = string.format("󰡷 Mermaid (%s%s%s)", active_renderer, file_tag, zoom_tag)
         local title_w = vim.fn.strdisplaywidth(title_badge)
         local top_dashes = string.rep("─", math.max(2, box_inner_w - title_w - 3))
         local header_str = "  ╭─ " .. title_badge .. " " .. top_dashes .. "╮"
@@ -882,6 +941,9 @@ function M.compile_document(bufnr, win_width)
             { 7, 7 + #title_badge, "SuperMarkdownMermaidReady" },
           },
           mmdc_placement = mmdc_placement,
+          mermaid_code = code,
+          mermaid_index = mermaid_block_idx,
+          mermaid_png = mmdc_png_path,
         })
         local p_block_start = #out_lines
 
@@ -897,6 +959,9 @@ function M.compile_document(bufnr, win_width)
           push_line(padded_d, mapped_src, {
             line_hl = "SuperMarkdownCodeBlock",
             spans = d_spans,
+            mermaid_code = code,
+            mermaid_index = mermaid_block_idx,
+            mermaid_png = mmdc_png_path,
           })
         end
 
@@ -1145,13 +1210,29 @@ function M.compile_document(bufnr, win_width)
   return out_lines, out_meta, s2p, p2s
 end
 
-function M.refresh()
+local last_refresh_key = nil
+
+function M.refresh(force)
   if not (M.is_open() and preview_buf and vim.api.nvim_buf_is_valid(preview_buf)) then
     return
   end
   if not (source_buf and vim.api.nvim_buf_is_valid(source_buf)) then
     return
   end
+
+  local win_w = vim.api.nvim_win_get_width(preview_win)
+  local mermaid_init = require("super-markdown.mermaid")
+  local active_renderer = mermaid_init.get_active_renderer and mermaid_init.get_active_renderer() or "internal"
+  local src_tick = vim.api.nvim_buf_get_changedtick(source_buf)
+  local refresh_key = string.format("%d:%d:%d:%d:%s:%.2f", preview_buf, source_buf, src_tick, win_w, tostring(active_renderer), mermaid_zoom)
+  if not force and last_refresh_key == refresh_key then
+    if active_renderer == "mmdc" then
+      local gfx_mod = require("super-markdown.mermaid.graphics")
+      gfx_mod.sync_window(preview_win)
+    end
+    return
+  end
+  last_refresh_key = refresh_key
 
   local saved_p_view = nil
   if preview_win and vim.api.nvim_win_is_valid(preview_win) then
@@ -1160,7 +1241,6 @@ function M.refresh()
     end)
   end
 
-  local win_w = vim.api.nvim_win_get_width(preview_win)
   local out_lines, out_meta, s2p, p2s = M.compile_document(source_buf, win_w)
   source_to_preview = s2p
   preview_to_source = p2s
@@ -1298,7 +1378,13 @@ local function attach_source_buf_autocmds()
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost", "BufReadPost", "FileChangedShellPost" }, {
     group = buffer_augroup_id,
     buffer = source_buf,
-    callback = function()
+    callback = function(ev)
+      if ev.event == "TextChanged" or ev.event == "TextChangedI" then
+        local ok_r, r_mod = pcall(require, "super-markdown.render")
+        if ok_r and r_mod.is_auto_render_enabled and not r_mod.is_auto_render_enabled() then
+          return
+        end
+      end
       M.debounced_refresh()
     end,
   })
@@ -1537,7 +1623,7 @@ local function update_winbar()
     vim.api.nvim_set_option_value,
     "winbar",
     string.format(
-      " 󰍔 SuperMarkdown Preview — %s [%s | %s | t: TOC | T: Picker | %s | q: Close] ",
+      " 󰍔 SuperMarkdown Preview — %s [%s | %s | t: TOC | T: Picker | %s | ?: Help | q: Close] ",
       src_name,
       mode_badge,
       auto_badge,
@@ -1658,7 +1744,7 @@ function M.check_and_refresh_buffers(force)
       pcall(function()
         local r = require("super-markdown.render")
         if r.is_enabled(buf) then
-          r.render(buf)
+          r.render(buf, force)
         end
       end)
       pcall(function()
@@ -1669,7 +1755,7 @@ function M.check_and_refresh_buffers(force)
       end)
       -- 2. Update Live Preview Pane if watching this buffer
       if M.is_open() and source_buf == buf then
-        M.refresh()
+        M.refresh(force)
       end
       -- 3. Update TOC Sidebar if watching this buffer
       pcall(function()
@@ -2390,6 +2476,49 @@ function M.open(opts)
         end
       end
     end, "Follow Link in Source Line")
+    bmap("n", "=", function() M.zoom_mermaid(0.25) end, "Zoom In Mermaid Diagrams in Viewer")
+    bmap("n", "<C-=>", function() M.zoom_mermaid(0.25) end, "Zoom In Mermaid Diagrams in Viewer")
+    bmap("n", "_", function() M.zoom_mermaid(-0.25) end, "Zoom Out Mermaid Diagrams in Viewer")
+    bmap("n", "<C-->", function() M.zoom_mermaid(-0.25) end, "Zoom Out Mermaid Diagrams in Viewer")
+    bmap("n", "z0", function() M.reset_mermaid_zoom() end, "Reset Mermaid Zoom in Viewer")
+    bmap("n", "<C-0>", function() M.reset_mermaid_zoom() end, "Reset Mermaid Zoom in Viewer")
+    local function open_mermaid_popup()
+      local code, idx = find_mermaid_at_preview_cursor()
+      if not code then
+        vim.notify("SuperMarkdown: No Mermaid diagram found in document", vim.log.levels.WARN)
+        return
+      end
+      require("super-markdown.mermaid.preview").open(code, { bufnr = source_buf, diagram_index = idx })
+    end
+    bmap("n", "p", open_mermaid_popup, "Open Mermaid Diagram in Floating Zoom/Pan Preview")
+    if km.mermaid_preview and km.mermaid_preview ~= "" then
+      bmap("n", km.mermaid_preview, open_mermaid_popup, "Open Mermaid Diagram in Floating Zoom/Pan Preview")
+    end
+    bmap("n", "b", function()
+      local code, idx, png = find_mermaid_at_preview_cursor()
+      if not code then
+        vim.notify("SuperMarkdown: No Mermaid diagram found in document", vim.log.levels.WARN)
+        return
+      end
+      local mmdc_mod = require("super-markdown.mermaid.mmdc")
+      local prev_mod = require("super-markdown.mermaid.preview")
+      local m_opts = { bufnr = source_buf, diagram_index = idx }
+      local target = (png and vim.fn.filereadable(png) == 1) and png or mmdc_mod.get_cached_png(code, m_opts)
+      if target then
+        prev_mod.open_png_in_buffer(target, { split = "tab" })
+      elseif mmdc_mod.is_available() then
+        vim.notify("SuperMarkdown: Rendering Mermaid PNG to .mmdc/ ...", vim.log.levels.INFO)
+        mmdc_mod.compile(code, m_opts, function(err, res)
+          if not err and res and res.png then
+            prev_mod.open_png_in_buffer(res.png, { split = "tab" })
+          else
+            vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+          end
+        end)
+      else
+        vim.notify("SuperMarkdown: 'mmdc' CLI is not installed — cannot generate PNG.", vim.log.levels.WARN)
+      end
+    end, "Open Mermaid PNG (.mmdc/) in Dedicated Buffer")
     bmap("n", "?", function()
       require("super-markdown.help").toggle("viewer")
     end, "Show Viewer & Sidebar Shortcut Help")

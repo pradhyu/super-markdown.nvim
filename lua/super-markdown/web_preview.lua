@@ -10,6 +10,8 @@ local server_port = nil
 local active_buf = nil
 local active_tick = -1
 local active_version = 0
+local active_cursor_line = 1
+local active_total_lines = 1
 local AUGROUP = vim.api.nvim_create_augroup("SuperMarkdownWebPreview", { clear = true })
 
 --- Detect WSL environment
@@ -49,6 +51,80 @@ function M.open_url(url)
   end
 
   return false
+end
+
+--- Open a URL in a chromeless Vellum-style side-by-side app window (right half of screen)
+--- Works on Windows (WezTerm), WSL, macOS, and Linux using Edge/Chrome/Brave/Chromium --app mode.
+--- @param url string
+--- @return boolean launched
+function M.open_app_window(url)
+  local is_win = (vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1)
+
+  if is_win or is_wsl() then
+    -- Use PowerShell to detect screen working area and launch Edge/Chrome/Brave in chromeless --app mode on the right half
+    local ps_exe = vim.fn.executable("powershell.exe") == 1 and "powershell.exe"
+      or (vim.fn.executable("pwsh.exe") == 1 and "pwsh.exe" or (vim.fn.executable("pwsh") == 1 and "pwsh" or nil))
+    if ps_exe then
+      local ps_script = string.format([[
+Add-Type -AssemblyName System.Windows.Forms
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$w = [int]($wa.Width / 2)
+$h = [int]$wa.Height
+$x = [int]($wa.X + $w)
+$y = [int]$wa.Y
+$cands = @(
+  "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
+  "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+  "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+  "$env:ProgramFiles(x86)\Google\Chrome\Application\chrome.exe",
+  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
+  "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
+  "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"
+)
+$exe = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($exe) {
+  Start-Process $exe -ArgumentList "--app=%s","--new-window","--window-size=$w,$h","--window-position=$x,$y"
+} else {
+  Start-Process "%s"
+}
+]], url, url)
+      local ok = pcall(vim.fn.jobstart, { ps_exe, "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script }, { detach = true })
+      if ok then
+        return true
+      end
+    end
+  end
+
+  -- Linux / macOS Chromium-based --app mode
+  local app_bins = {
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "brave",
+    "brave-browser",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  }
+  for _, bin in ipairs(app_bins) do
+    if vim.fn.executable(bin) == 1 then
+      local ok = pcall(vim.fn.jobstart, {
+        bin,
+        "--app=" .. url,
+        "--new-window",
+        "--window-size=960,1040",
+        "--window-position=960,0",
+      }, { detach = true })
+      if ok then
+        return true
+      end
+    end
+  end
+
+  return M.open_url(url)
 end
 
 --- Open current Markdown file in VS Code at current cursor line:col
@@ -157,6 +233,8 @@ local function get_state_payload()
     tick = tick,
     filename = filename,
     theme = theme,
+    cursor_line = active_cursor_line,
+    total_lines = math.max(1, #lines),
     markdown = table.concat(lines, "\n"),
     diff_stats = diff_stats,
     diff_hunks = diff_hunks,
@@ -242,7 +320,39 @@ function M._build_html()
       font-size: 12px;
     }
     button:hover { border-color: var(--accent); color: var(--accent); }
-    main { max-width: 960px; margin: 0 auto; padding: 28px 24px 80px; }
+    body.serif {
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, Cambria, "Times New Roman", serif;
+      font-size: 17px;
+      line-height: 1.75;
+    }
+    .layout { display: flex; min-height: calc(100vh - 46px); }
+    #toc-sidebar {
+      width: 240px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--border);
+      background: var(--surface);
+      padding: 16px 12px;
+      position: sticky;
+      top: 46px;
+      height: calc(100vh - 46px);
+      overflow-y: auto;
+      font-size: 13px;
+      display: none;
+    }
+    #toc-sidebar.open { display: block; }
+    #toc-sidebar a {
+      display: block;
+      padding: 4px 8px;
+      border-radius: 5px;
+      text-decoration: none;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #toc-sidebar a:hover { background: var(--bg); color: var(--accent); }
+    button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    main { flex: 1; max-width: 880px; margin: 0 auto; padding: 28px 32px 80px; min-width: 0; }
     h1, h2, h3, h4 { color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 1.6em; }
     h3, h4 { border-bottom: none; }
     a { color: var(--accent); }
@@ -319,22 +429,61 @@ function M._build_html()
     <div class="title"><span class="dot"></span><span id="filename">SuperMarkdown</span></div>
     <div class="controls">
       <span id="diff-badges"></span>
+      <button id="btn-toc" onclick="toggleToc()">TOC</button>
+      <button id="btn-sync" class="active" onclick="toggleSync()">Sync</button>
+      <button id="btn-serif" onclick="toggleSerif()">Aa</button>
       <button id="btn-diff" onclick="toggleDiff()">Git Diff</button>
       <button id="btn-theme" onclick="toggleTheme()">Theme</button>
     </div>
   </header>
-  <main>
-    <section id="diff-panel"></section>
-    <article id="content">Loading preview...</article>
-  </main>
+  <div class="layout">
+    <aside id="toc-sidebar"></aside>
+    <main>
+      <section id="diff-panel"></section>
+      <article id="content">Loading preview...</article>
+    </main>
+  </div>
   <div id="modal" onclick="if (event.target === this) closeModal()">
-    <button id="modal-close" onclick="closeModal()">Close (Esc)</button>
+    <div style="position:fixed;top:18px;right:24px;z-index:60;display:flex;gap:8px;">
+      <button onclick="zoomModal(0.25)">+</button>
+      <button onclick="zoomModal(-0.25)">-</button>
+      <button onclick="resetModalZoom()">100%</button>
+      <button id="modal-close" style="position:static;" onclick="closeModal()">Close (Esc)</button>
+    </div>
     <div id="modal-inner"></div>
   </div>
   <script>
     let lastKey = "";
+    let lastCursor = -1;
     let userTheme = null;
+    let syncEnabled = true;
+    let modalZoom = 1.0;
     let diagramIdx = 0;
+
+    function toggleToc() {
+      const el = document.getElementById("toc-sidebar");
+      el.classList.toggle("open");
+      document.getElementById("btn-toc").classList.toggle("active", el.classList.contains("open"));
+    }
+    function toggleSync() {
+      syncEnabled = !syncEnabled;
+      document.getElementById("btn-sync").classList.toggle("active", syncEnabled);
+    }
+    function toggleSerif() {
+      document.body.classList.toggle("serif");
+      document.getElementById("btn-serif").classList.toggle("active", document.body.classList.contains("serif"));
+    }
+    function zoomModal(delta) {
+      modalZoom = Math.max(0.5, Math.min(4.0, modalZoom + delta));
+      const svg = document.querySelector("#modal-inner svg");
+      if (svg) svg.style.transform = `scale(${modalZoom})`;
+      if (svg) svg.style.transformOrigin = "top left";
+    }
+    function resetModalZoom() {
+      modalZoom = 1.0;
+      const svg = document.querySelector("#modal-inner svg");
+      if (svg) svg.style.transform = "";
+    }
 
     function applyTheme(t) {
       document.body.classList.toggle("light", t === "light");
@@ -405,6 +554,16 @@ function M._build_html()
         if (m) bq.classList.add("callout-" + m[1].toLowerCase());
       });
 
+      // Populate Vellum-style TOC outline sidebar
+      const tocEl = document.getElementById("toc-sidebar");
+      const headings = el.querySelectorAll("h1, h2, h3, h4");
+      tocEl.innerHTML = Array.from(headings).map((h, i) => {
+        const id = "sec-" + i;
+        h.id = id;
+        const lvl = parseInt(h.tagName.slice(1), 10) || 1;
+        return `<a href="#${id}" style="padding-left:${(lvl - 1) * 12 + 8}px">${escapeHtml(h.textContent)}</a>`;
+      }).join("");
+
       // Render Mermaid SVGs & enable click-to-zoom modal
       if (window.mermaid) {
         const nodes = el.querySelectorAll(".mermaid");
@@ -414,6 +573,7 @@ function M._build_html()
             const { svg } = await mermaid.render("svg-" + (++diagramIdx), code);
             node.innerHTML = svg;
             node.parentElement.onclick = () => {
+              modalZoom = 1.0;
               document.getElementById("modal-inner").innerHTML = svg;
               document.getElementById("modal").classList.add("open");
             };
@@ -437,6 +597,12 @@ function M._build_html()
           applyTheme(userTheme || data.theme);
           renderDiffPanel(data.diff_stats || {}, data.diff_hunks || []);
           await renderMarkdown(data.markdown || "");
+        }
+        if (syncEnabled && typeof data.cursor_line === "number" && data.cursor_line !== lastCursor) {
+          lastCursor = data.cursor_line;
+          const ratio = Math.max(0, Math.min(1, (data.cursor_line - 1) / Math.max(1, (data.total_lines || 1) - 1)));
+          const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          window.scrollTo({ top: Math.floor(ratio * maxScroll), behavior: "smooth" });
         }
       } catch (_) {}
     }
@@ -487,6 +653,18 @@ function M.start(bufnr, opts)
       end
     end,
   })
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+    group = AUGROUP,
+    callback = function(ev)
+      if not server then return end
+      if ev.buf == active_buf and vim.api.nvim_buf_is_valid(active_buf) then
+        local ok_c, cur = pcall(vim.api.nvim_win_get_cursor, 0)
+        if ok_c and cur then
+          active_cursor_line = cur[1] or 1
+        end
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = AUGROUP,
     callback = function()
@@ -496,7 +674,9 @@ function M.start(bufnr, opts)
 
   if server and server_port then
     local url = string.format("http://127.0.0.1:%d/", server_port)
-    if opts.open_browser ~= false then
+    if opts.side_by_side then
+      M.open_app_window(url)
+    elseif opts.open_browser ~= false then
       M.open_url(url)
     end
     vim.notify("SuperMarkdown Web Preview running at " .. url, vim.log.levels.INFO)
@@ -557,11 +737,19 @@ function M.start(bufnr, opts)
   end)
 
   local url = string.format("http://127.0.0.1:%d/", server_port)
-  if opts.open_browser ~= false then
+  if opts.side_by_side then
+    M.open_app_window(url)
+  elseif opts.open_browser ~= false then
     M.open_url(url)
   end
   vim.notify(string.format("SuperMarkdown Live Web Preview started at %s (Mermaid.js + Git Diff)", url), vim.log.levels.INFO)
   return server_port, url
+end
+
+--- Launch a Vellum-style chromeless browser preview window side-by-side with Neovim (Windows WezTerm, WSL, Linux, macOS)
+function M.start_side_by_side(bufnr, opts)
+  opts = vim.tbl_extend("force", opts or {}, { side_by_side = true, open_browser = true })
+  return M.start(bufnr, opts)
 end
 
 --- Stop the live web preview server

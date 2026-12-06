@@ -514,6 +514,7 @@ function M.refresh()
   end
 
   -- Header styling
+  pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ID, 0, -1)
   pcall(vim.api.nvim_buf_set_extmark, sidebar_buf, NS_ID, 0, 0, {
     line_hl_group = "SuperMarkdownTocTitle",
     priority = 100,
@@ -524,7 +525,6 @@ function M.refresh()
   })
 
   -- Heading rows styling: match exact colors used in Markdown rendering
-  pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ID, 2, -1)
   for idx, item in ipairs(visible_items) do
     local h = item.heading
     local line_nr = idx + 1 -- accounting for 2 header lines
@@ -610,8 +610,6 @@ local function apply_active_indicator(heading_idx)
     end_col = #line_text,
     hl_group = "SuperMarkdownTocActive",
     line_hl_group = "SuperMarkdownTocActive",
-    sign_text = "▶",
-    sign_hl_group = "SuperMarkdownTocActiveIndicator",
     priority = 200,
   })
 end
@@ -808,10 +806,11 @@ function M.open(opts)
   pcall(vim.api.nvim_set_option_value, "winfixbuf", true, { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "number", false, { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "relativenumber", false, { win = sidebar_win })
-  pcall(vim.api.nvim_set_option_value, "signcolumn", "yes:1", { win = sidebar_win })
+  pcall(vim.api.nvim_set_option_value, "signcolumn", "no", { win = sidebar_win })
+  pcall(vim.api.nvim_set_option_value, "statuscolumn", "", { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "foldcolumn", "0", { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "wrap", false, { win = sidebar_win })
-  pcall(vim.api.nvim_set_option_value, "cursorline", true, { win = sidebar_win })
+  pcall(vim.api.nvim_set_option_value, "cursorline", false, { win = sidebar_win })
 
   -- Buffer options
   vim.bo[sidebar_buf].buftype = "nofile"

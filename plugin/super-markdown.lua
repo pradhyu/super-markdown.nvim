@@ -13,6 +13,8 @@ local subcommands = {
   preview_pane = function() require("super-markdown").preview_pane() end,
   web = function() require("super-markdown").web_preview() end,
   web_preview = function() require("super-markdown").web_preview() end,
+  web_side = function() require("super-markdown").web_preview_side() end,
+  vellum = function() require("super-markdown").web_preview_side() end,
   web_stop = function() require("super-markdown").web_preview_stop() end,
   browser = function() require("super-markdown").web_preview() end,
   vscode = function() require("super-markdown").open_vscode() end,
@@ -24,6 +26,10 @@ local subcommands = {
   hide_editor = function() require("super-markdown").hide_editor() end,
   show_editor = function() require("super-markdown").show_editor() end,
   preview_sync = function(args) require("super-markdown").preview_sync(args and args[2]) end,
+  scroll_sync = function(args) require("super-markdown").preview_sync(args and args[2]) end,
+  toggle_scroll_sync = function(args) require("super-markdown").preview_sync(args and args[2]) end,
+  auto_render = function(args) require("super-markdown").auto_render(args and args[2]) end,
+  toggle_auto_render = function(args) require("super-markdown").auto_render(args and args[2]) end,
   auto_refresh = function(args) require("super-markdown").auto_refresh(args and args[2]) end,
   render = function() require("super-markdown").render() end,
   clear = function() require("super-markdown").clear() end,
@@ -39,7 +45,11 @@ local subcommands = {
   sticky_disable = function() require("super-markdown").sticky_disable() end,
   mermaid = function() require("super-markdown").mermaid_preview() end,
   mermaid_preview = function() require("super-markdown").mermaid_preview() end,
+  mermaid_export = function() require("super-markdown").mermaid_export() end,
+  mermaid_buffer = function() require("super-markdown").mermaid_open_buffer() end,
+  mermaid_open_buffer = function() require("super-markdown").mermaid_open_buffer() end,
   mermaid_renderer = function(args) require("super-markdown").set_mermaid_renderer(args and args[2]) end,
+  mermaid_theme = function(args) require("super-markdown").set_mermaid_theme(args and args[2]) end,
   mermaid_select = function() require("super-markdown").select_mermaid_renderer() end,
   mermaid_toggle = function() require("super-markdown").toggle_mermaid_renderer() end,
   toggle_mermaid = function() require("super-markdown").toggle_mermaid_renderer() end,
@@ -171,6 +181,24 @@ end, {
           end
         end
         return matches
+      elseif sub == "auto_render" or sub == "toggle_auto_render" then
+        local opts = { "toggle", "on", "off" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "preview_sync" or sub == "scroll_sync" or sub == "toggle_scroll_sync" then
+        local opts = { "cycle", "both", "source", "preview", "off" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
       elseif sub == "auto_refresh" then
         local opts = { "toggle", "on", "off", "500", "1000", "2000" }
         local matches = {}
@@ -182,6 +210,15 @@ end, {
         return matches
       elseif sub == "mermaid_renderer" then
         local opts = { "auto", "termaid", "internal", "mmdc" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "mermaid_theme" then
+        local opts = { "toggle", "dark", "light", "auto", "forest", "neutral", "default" }
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then
