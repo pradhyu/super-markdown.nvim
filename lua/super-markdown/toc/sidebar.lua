@@ -685,10 +685,16 @@ function M.preview_heading()
   local target = item and item.heading
   if target then
     local is_top = M.is_scroll_to_top()
-    local view_cmd = is_top and "normal! zvzt" or "normal! zvzz"
+    local keep_folded = item.is_collapsed == true
+    local view_cmd
+    if keep_folded then
+      view_cmd = is_top and "normal! zt" or "normal! zz"
+    else
+      view_cmd = is_top and "normal! zvzt" or "normal! zvzz"
+    end
     local ok_p, pp = pcall(require, "super-markdown.preview_pane")
     if ok_p and pp.is_open() then
-      pp.jump_to_heading_line(target.lnum, false, is_top)
+      pp.jump_to_heading_line(target.lnum, false, is_top, keep_folded)
     elseif source_win and vim.api.nvim_win_is_valid(source_win) then
       pcall(vim.api.nvim_win_set_cursor, source_win, { target.lnum, 0 })
       pcall(vim.api.nvim_win_call, source_win, function()
@@ -853,7 +859,10 @@ function M.open(opts)
     set_keymap("Q", M.close)
     set_keymap("<Esc>", M.close)
     set_keymap("t", M.close)
-    set_keymap("<leader>ms", M.close)
+    local leader_is_space = (vim.g.mapleader == " ")
+    if not leader_is_space then
+      set_keymap("<leader>ms", M.close)
+    end
     set_keymap("<CR>", function() M.jump_to_heading(true) end)
     set_keymap("o", function() M.jump_to_heading(true) end)
     set_keymap("e", function()
@@ -872,7 +881,7 @@ function M.open(opts)
       end
     end)
     local km = (config.options and config.options.keymaps) or {}
-    if km.auto_refresh and km.auto_refresh ~= "" then
+    if km.auto_refresh and km.auto_refresh ~= "" and not (leader_is_space and km.auto_refresh:lower():find("^<leader>")) then
       set_keymap(km.auto_refresh, function()
         local ok_pp, pmod = pcall(require, "super-markdown.preview_pane")
         if ok_pp then
@@ -925,7 +934,11 @@ function M.open(opts)
     set_keymap("Z", function() M.set_scroll_to_top("toggle") end)
 
     -- Toggle Sticky Stacked Headers from sidebar
-    set_keymap("<leader>mH", function() require("super-markdown.sticky").toggle() end)
+    -- Avoid binding <leader>mH when <leader> is <Space>, otherwise Neovim/which-key
+    -- treats <Space> as a prefix and blocks instant <Space> fold toggling on headings.
+    if vim.g.mapleader ~= " " then
+      set_keymap("<leader>mH", function() require("super-markdown.sticky").toggle() end)
+    end
     set_keymap("X", function() require("super-markdown.sticky").toggle() end)
 
     -- Show contextual shortcut help popup

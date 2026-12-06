@@ -195,6 +195,7 @@ function M.attach_preview_win(win, bufnr)
   if opts.enabled == false then return end
 
   pcall(vim.api.nvim_set_option_value, "foldenable", true, { win = win })
+  pcall(vim.api.nvim_set_option_value, "foldenable", true, { win = win })
   pcall(vim.api.nvim_set_option_value, "foldmethod", "expr", { win = win })
   pcall(vim.api.nvim_set_option_value, "foldexpr", "v:lua.require'super-markdown.folds'.preview_foldexpr(v:lnum)", { win = win })
   pcall(vim.api.nvim_set_option_value, "foldcolumn", tostring(opts.foldcolumn or "1"), { win = win })
@@ -232,6 +233,7 @@ function M.attach_win(win, bufnr)
   local opts = (config.options and config.options.folds) or {}
   if opts.enabled == false then return end
 
+  pcall(vim.api.nvim_set_option_value, "foldenable", true, { win = win })
   pcall(vim.api.nvim_set_option_value, "foldmethod", "expr", { win = win })
   pcall(vim.api.nvim_set_option_value, "foldexpr", "v:lua.require'super-markdown.folds'.foldexpr(v:lnum)", { win = win })
   pcall(vim.api.nvim_set_option_value, "foldcolumn", tostring(opts.foldcolumn or "1"), { win = win })
@@ -425,14 +427,20 @@ end
 local function ensure_folds_attached(wins)
   if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
     pcall(function()
-      if vim.wo[wins.source_win].foldmethod ~= "expr" or not vim.wo[wins.source_win].foldenable then
+      local fe = vim.wo[wins.source_win].foldexpr or ""
+      if vim.wo[wins.source_win].foldmethod ~= "expr"
+        or not vim.wo[wins.source_win].foldenable
+        or not fe:find("super-markdown.folds", 1, true) then
         M.attach_win(wins.source_win, wins.source_buf)
       end
     end)
   end
   if wins.preview_win and vim.api.nvim_win_is_valid(wins.preview_win) then
     pcall(function()
-      if vim.wo[wins.preview_win].foldmethod ~= "expr" or not vim.wo[wins.preview_win].foldenable then
+      local fe = vim.wo[wins.preview_win].foldexpr or ""
+      if vim.wo[wins.preview_win].foldmethod ~= "expr"
+        or not vim.wo[wins.preview_win].foldenable
+        or not fe:find("super-markdown.folds", 1, true) then
         M.attach_preview_win(wins.preview_win, wins.preview_buf)
       end
     end)
@@ -452,12 +460,15 @@ function M.collapse_header(target_lnum)
   -- 1. Fold in source (editor) window
   if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
     pcall(vim.api.nvim_win_call, wins.source_win, function()
+      vim.wo[wins.source_win].foldenable = true
       for _, d_lnum in ipairs(desc) do
-        pcall(vim.api.nvim_win_set_cursor, wins.source_win, { d_lnum, 0 })
+        pcall(vim.cmd, "silent! " .. d_lnum .. "foldclose")
+      end
+      local ok_fc = pcall(vim.cmd, "silent! " .. target_lnum .. "foldclose")
+      if not ok_fc or vim.fn.foldclosed(target_lnum) == -1 then
+        pcall(vim.api.nvim_win_set_cursor, wins.source_win, { target_lnum, 0 })
         pcall(vim.cmd, "normal! zc")
       end
-      pcall(vim.api.nvim_win_set_cursor, wins.source_win, { target_lnum, 0 })
-      pcall(vim.cmd, "normal! zc")
     end)
   end
 
@@ -465,17 +476,20 @@ function M.collapse_header(target_lnum)
   if wins.preview_win and vim.api.nvim_win_is_valid(wins.preview_win) then
     local pp = require("super-markdown.preview_pane")
     pcall(vim.api.nvim_win_call, wins.preview_win, function()
+      vim.wo[wins.preview_win].foldenable = true
       for _, d_lnum in ipairs(desc) do
         local p_d = pp.map_source_to_preview(d_lnum)
         if p_d and p_d > 0 then
-          pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_d, 0 })
-          pcall(vim.cmd, "normal! zc")
+          pcall(vim.cmd, "silent! " .. p_d .. "foldclose")
         end
       end
       local p_lnum = pp.map_source_to_preview(target_lnum)
       if p_lnum and p_lnum > 0 then
-        pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_lnum, 0 })
-        pcall(vim.cmd, "normal! zc")
+        local ok_fc = pcall(vim.cmd, "silent! " .. p_lnum .. "foldclose")
+        if not ok_fc or vim.fn.foldclosed(p_lnum) == -1 then
+          pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_lnum, 0 })
+          pcall(vim.cmd, "normal! zc")
+        end
       end
     end)
   end
@@ -501,8 +515,11 @@ function M.expand_header(target_lnum)
   -- 1. Unfold in source (editor) window
   if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
     pcall(vim.api.nvim_win_call, wins.source_win, function()
-      pcall(vim.api.nvim_win_set_cursor, wins.source_win, { target_lnum, 0 })
-      pcall(vim.cmd, "normal! zo")
+      local ok_fo = pcall(vim.cmd, "silent! " .. target_lnum .. "foldopen")
+      if not ok_fo or vim.fn.foldclosed(target_lnum) ~= -1 then
+        pcall(vim.api.nvim_win_set_cursor, wins.source_win, { target_lnum, 0 })
+        pcall(vim.cmd, "normal! zo")
+      end
     end)
   end
 
@@ -512,8 +529,11 @@ function M.expand_header(target_lnum)
     local p_lnum = pp.map_source_to_preview(target_lnum)
     if p_lnum and p_lnum > 0 then
       pcall(vim.api.nvim_win_call, wins.preview_win, function()
-        pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_lnum, 0 })
-        pcall(vim.cmd, "normal! zo")
+        local ok_fo = pcall(vim.cmd, "silent! " .. p_lnum .. "foldopen")
+        if not ok_fo or vim.fn.foldclosed(p_lnum) ~= -1 then
+          pcall(vim.api.nvim_win_set_cursor, wins.preview_win, { p_lnum, 0 })
+          pcall(vim.cmd, "normal! zo")
+        end
       end)
     end
   end

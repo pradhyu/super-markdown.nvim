@@ -2027,11 +2027,16 @@ function M.sync_scroll()
 end
 
 --- Jump to a heading's 1-indexed source line in both Preview Pane and Editor (even if Editor is hidden)
-function M.jump_to_heading_line(src_lnum, focus_target, to_top)
+function M.jump_to_heading_line(src_lnum, focus_target, to_top, keep_folded)
   if to_top == nil then
     to_top = (config.options and config.options.toc and config.options.toc.sidebar and config.options.toc.sidebar.scroll_to_top) ~= false
   end
-  local view_cmd = to_top and "normal! zvzt" or "normal! zvzz"
+  local view_cmd
+  if keep_folded then
+    view_cmd = to_top and "normal! zt" or "normal! zz"
+  else
+    view_cmd = to_top and "normal! zvzt" or "normal! zvzz"
+  end
 
   local s_win = resolve_source_win()
   local p_open = M.is_open()

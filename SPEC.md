@@ -49,6 +49,10 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
    - **Smart List Continuation**: Automatically continues unordered (`- `, `* `) and ordered (`1. `) lists; deletes prefix on blank double-enter.
    - **Smart Link Follow & Paste**: `gx` opens external URLs in browser or local markdown links in Neovim; pasting URLs over selected text automatically creates `[selection](url)`.
 
+5. **Human-in-the-Loop AI Harness Review Loop**:
+   - **Delta-First Review**: Set local review checkpoints (`<leader>mdk`) and fold all unchanged sections (`<leader>mD`) so you only review what the AI harness just modified.
+   - **Zero Copy-Paste Targeted Edits**: Visually select any paragraph or diff hunk and press `<leader>mgi` to send an exact `file:Lstart-Lend` directive straight to your AI harness.
+
 5. **AI Agent Spec Eyeballing & Human Review Engine**:
    - As Markdown becomes the new code for specification-driven agent workflows, humans must quickly verify, review, and eyeball agent-generated files.
    - **Interactive Spec Eyeballer & Scorecard HUD** (`:SuperMarkdown eyeball` / `<leader>mE`): Bird's-eye metrics, read/skim times, readiness scorecard, and interactive section review table (`<CR>`, `a`, `r`, `q`, `s`, `e`).
@@ -252,6 +256,16 @@ super-markdown.nvim/
 - **Per-Hunk Accept / Revert**:
   - In diff and Review Cockpit modes, allow accepting a single hunk (advancing the checkpoint for that hunk) or reverting just that hunk back to the checkpoint without discarding other AI edits.
 
+```mermaid
+flowchart LR
+    AI["AI Harness Edits Spec"] -->|Auto-Reload + Digest| Diff["Changed-Only View (<leader>mD)"]
+    Diff -->|Accept Hunk <leader>mda| CP["Checkpoint (<leader>mdk)"]
+    Diff -->|Ask Change <leader>mgi| AI
+    CP -->|Edit After Approve| Drift["STALE APPROVAL Radar"]
+```
+
+> [!QUESTION] @agent: Should `<leader>mdk` (Set Checkpoint) also offer an optional auto-stage (`git add -p`) mode when the user is ready to commit?
+
 ---
 
 ## 4. Keybindings & User Experience
@@ -339,8 +353,10 @@ Compact non-blocking summary toast/HUD when `auto_refresh` detects external AI h
 
 - [x] Integrate full pure-Lua Termaid parser
 - [x] Implement AST-aware heading folding
+- [x] Implement incremental Review Checkpoints & Changed-Only View (`REQ-06`, `REQ-07`)
+- [x] Implement Direct AI Harness Dispatch & Approval Drift Radar (`REQ-08`, `REQ-09`)
 - [ ] Implement live LSP hover for spec cross-references
-- [?] Should spec invariant validation trigger automatically on buffer save?
+- [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
 - [!] Ensure background git diff subcommands never block the UI thread during editing
 
 ### 6.3 Environment & System Invariants
