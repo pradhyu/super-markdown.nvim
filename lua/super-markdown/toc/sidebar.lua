@@ -451,6 +451,13 @@ function M.refresh()
           else
             fold_sym = "▾ "
           end
+        else
+          if is_col then
+            fold_sym = "▸ "
+            suffix = " ⋯"
+          else
+            fold_sym = "· "
+          end
         end
 
         local title_str = h.title or ""
@@ -480,7 +487,7 @@ function M.refresh()
     auto_badge = pp.is_auto_refresh_enabled() and " | Auto:ON(a)" or " | Auto:OFF(a)"
   end)
   local top_badge = M.is_scroll_to_top() and "Top(z)" or "Ctr(z)"
-  local side_badge = (M.get_position() == "left") and ("[Left | " .. top_badge .. " | S→R" .. auto_badge .. "]") or ("[Right | " .. top_badge .. " | S→L" .. auto_badge .. "]")
+  local side_badge = (M.get_position() == "left") and ("[Left | " .. top_badge .. " | S→R" .. auto_badge .. " | ?]") or ("[Right | " .. top_badge .. " | S→L" .. auto_badge .. " | ?]")
   local lines = {
     " 󰲡 TOC " .. side_badge,
     "────────────────────────────────────────",
@@ -587,6 +594,28 @@ local function get_current_source_line()
   return 1
 end
 
+local function apply_active_indicator(heading_idx)
+  if not (heading_idx and sidebar_buf and vim.api.nvim_buf_is_valid(sidebar_buf)) then
+    return
+  end
+  if #visible_items == 0 then
+    pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ACTIVE, 0, -1)
+    return
+  end
+  heading_idx = math.max(1, math.min(#visible_items, heading_idx))
+  pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ACTIVE, 0, -1)
+  local target_line = heading_idx + 1 -- 0-indexed, accounting for 2 header lines
+  local line_text = (visible_items[heading_idx] and visible_items[heading_idx].rendered_line) or ""
+  pcall(vim.api.nvim_buf_set_extmark, sidebar_buf, NS_ACTIVE, target_line, 0, {
+    end_col = #line_text,
+    hl_group = "SuperMarkdownTocActive",
+    line_hl_group = "SuperMarkdownTocActive",
+    sign_text = "▶",
+    sign_hl_group = "SuperMarkdownTocActiveIndicator",
+    priority = 200,
+  })
+end
+
 function M.sync_cursor(force)
   if not M.is_open() then
     return
@@ -596,8 +625,13 @@ function M.sync_cursor(force)
     last_active_idx = nil
     last_preview_row = nil
   end
-  -- Don't override sidebar highlight while user is actively browsing inside sidebar
+  -- While user is actively browsing inside sidebar, highlight the cursor's current row
   if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) and vim.api.nvim_get_current_win() == sidebar_win then
+    if #visible_items > 0 then
+      local cursor_row = vim.api.nvim_win_get_cursor(sidebar_win)[1]
+      local heading_idx = math.max(1, math.min(#visible_items, cursor_row - 2))
+      apply_active_indicator(heading_idx)
+    end
     return
   end
 
@@ -622,12 +656,11 @@ function M.sync_cursor(force)
       return
     end
     last_active_idx = active_idx
-    pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ACTIVE, 0, -1)
-    local target_line = active_idx + 1 -- accounting for 2 header lines
-    pcall(vim.api.nvim_buf_set_extmark, sidebar_buf, NS_ACTIVE, target_line, 0, {
-      line_hl_group = "SuperMarkdownTocActive",
-      priority = 100,
-    })
+    apply_active_indicator(active_idx)
+    local s_opts = (config.options and config.options.toc and config.options.toc.sidebar) or {}
+    if s_opts.auto_sync ~= false and sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+      pcall(vim.api.nvim_win_set_cursor, sidebar_win, { active_idx + 2, 0 })
+    end
   end
 end
 
@@ -665,12 +698,7 @@ function M.preview_heading()
       end)
     end
 
-    pcall(vim.api.nvim_buf_clear_namespace, sidebar_buf, NS_ACTIVE, 0, -1)
-    local hl_line = math.max(2, cursor_row - 1)
-    pcall(vim.api.nvim_buf_set_extmark, sidebar_buf, NS_ACTIVE, hl_line, 0, {
-      line_hl_group = "SuperMarkdownTocActive",
-      priority = 100,
-    })
+    apply_active_indicator(heading_idx)
   end
 end
 
@@ -690,9 +718,11 @@ function M.jump_to_heading(focus_editor)
   local item = visible_items[heading_idx]
   local target = item and item.heading
   if target then
+    apply_active_indicator(heading_idx)
     local is_top = M.is_scroll_to_top()
     local view_cmd = is_top and "normal! zvzt" or "normal! zvzz"
     local target_w = resolve_target_win()
+    local ok_p, pp = pcall(require, "super-markdown.preview_pane")
     if ok_p and pp.is_open() then
       pp.jump_to_heading_line(target.lnum, focus_editor, is_top)
     elseif target_w and vim.api.nvim_win_is_valid(target_w) then
@@ -778,7 +808,7 @@ function M.open(opts)
   pcall(vim.api.nvim_set_option_value, "winfixbuf", true, { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "number", false, { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "relativenumber", false, { win = sidebar_win })
-  pcall(vim.api.nvim_set_option_value, "signcolumn", "no", { win = sidebar_win })
+  pcall(vim.api.nvim_set_option_value, "signcolumn", "yes:1", { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "foldcolumn", "0", { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "wrap", false, { win = sidebar_win })
   pcall(vim.api.nvim_set_option_value, "cursorline", true, { win = sidebar_win })
@@ -811,6 +841,7 @@ function M.open(opts)
   end
   local target_sidebar_row = initial_idx + 2
   pcall(vim.api.nvim_win_set_cursor, sidebar_win, { target_sidebar_row, 0 })
+  apply_active_indicator(initial_idx)
 
   -- Keybindings inside sidebar
   local set_keymap = function(key, fn)
@@ -897,6 +928,9 @@ function M.open(opts)
     -- Toggle Sticky Stacked Headers from sidebar
     set_keymap("<leader>mH", function() require("super-markdown.sticky").toggle() end)
     set_keymap("X", function() require("super-markdown.sticky").toggle() end)
+
+    -- Show contextual shortcut help popup
+    set_keymap("?", function() require("super-markdown.help").toggle("sidebar") end)
   end
 
   bind_sidebar_keys()
@@ -1010,9 +1044,7 @@ end
 
 function M.collapse_all_internal()
   for _, h in ipairs(headings_cache) do
-    if h.has_children then
-      collapsed_headings[h.lnum] = true
-    end
+    collapsed_headings[h.lnum] = true
   end
   if source_buf then
     collapsed_by_buf[source_buf] = collapsed_headings

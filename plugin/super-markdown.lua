@@ -40,6 +40,7 @@ local subcommands = {
   mermaid = function() require("super-markdown").mermaid_preview() end,
   mermaid_preview = function() require("super-markdown").mermaid_preview() end,
   mermaid_renderer = function(args) require("super-markdown").set_mermaid_renderer(args and args[2]) end,
+  mermaid_select = function() require("super-markdown").select_mermaid_renderer() end,
   mermaid_toggle = function() require("super-markdown").toggle_mermaid_renderer() end,
   toggle_mermaid = function() require("super-markdown").toggle_mermaid_renderer() end,
   checkbox = function() require("super-markdown").checkbox_toggle() end,
@@ -110,6 +111,7 @@ local subcommands = {
   spec_invariants = function() require("super-markdown").spec_invariants() end,
   traceability = function() require("super-markdown").traceability() end,
   breadcrumb = function() require("super-markdown").breadcrumb() end,
+  help = function(args) require("super-markdown").help(args and args[2]) end,
   cmd_join = function(_, opts)
     local s = opts and opts.range ~= 0 and opts.line1 or nil
     local e = opts and opts.range ~= 0 and opts.line2 or nil
@@ -179,7 +181,7 @@ end, {
         end
         return matches
       elseif sub == "mermaid_renderer" then
-        local opts = { "auto", "termaid", "internal" }
+        local opts = { "auto", "termaid", "internal", "mmdc" }
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then

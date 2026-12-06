@@ -1671,6 +1671,189 @@ do
   assert_eq(review_session.close(), true, "Review cockpit closed cleanly")
 end
 
+-- 42. Test MMDC PNG Renderer, WezTerm & libghostty Detection, and Inline Graphics
+;(function()
+  print("\n[Test 42] MMDC PNG Renderer, WezTerm & libghostty Detection, and Inline Graphics")
+  local gfx = require("super-markdown.mermaid.graphics")
+  local mmdc_mod = require("super-markdown.mermaid.mmdc")
+  local mermaid_mod = require("super-markdown.mermaid")
+  local config_mod = require("super-markdown.config")
+  local sm_main = require("super-markdown")
+
+  -- 1. Terminal detection (WezTerm, Ghostty, libghostty, Kitty, unsupported)
+  assert_eq(gfx.detect_terminal({ WEZTERM_PANE = "0" }), "wezterm", "Detects WezTerm via WEZTERM_PANE")
+  assert_eq(gfx.detect_terminal({ TERM_PROGRAM = "WezTerm" }), "wezterm", "Detects WezTerm via TERM_PROGRAM")
+  assert_eq(gfx.detect_terminal({ GHOSTTY_RESOURCES_DIR = "/usr/share/ghostty" }), "ghostty", "Detects Ghostty via GHOSTTY_RESOURCES_DIR")
+  assert_eq(gfx.detect_terminal({ LIBGHOSTTY = "1" }), "ghostty", "Detects libghostty via LIBGHOSTTY")
+  assert_eq(gfx.detect_terminal({ TERM_PROGRAM = "libghostty" }), "ghostty", "Detects libghostty via TERM_PROGRAM")
+  assert_eq(gfx.detect_terminal({ TERM = "xterm-ghostty" }), "ghostty", "Detects Ghostty via TERM=xterm-ghostty")
+  assert_eq(gfx.detect_terminal({ KITTY_PID = "1234" }), "kitty", "Detects Kitty via KITTY_PID")
+  assert_eq(gfx.detect_terminal({ TERM = "xterm-256color" }), nil, "Returns nil for non-graphics terminal")
+
+  local ok_wez, t_wez = gfx.is_supported({ WEZTERM_PANE = "1" })
+  assert_eq(ok_wez and t_wez == "wezterm", true, "WezTerm is supported for mmdc inline PNG rendering")
+  local ok_lg, t_lg = gfx.is_supported({ TERM_PROGRAM = "libghostty" })
+  assert_eq(ok_lg and t_lg == "ghostty", true, "libghostty is supported for mmdc inline PNG rendering")
+  local ok_plain = gfx.is_supported({ TERM = "xterm-256color" })
+  assert_eq(ok_plain, false, "Plain terminal is not supported for mmdc inline PNG rendering")
+
+  -- 2. PNG IHDR dimension parser & aspect-ratio cell calculator
+  local tmp_png = vim.fn.tempname() .. ".png"
+  -- Minimal valid PNG signature + IHDR chunk declaring 800x400 (0x00000320 x 0x00000190)
+  local fake_png_bytes = "\137PNG\r\n\26\n"
+    .. "\000\000\000\013IHDR"
+    .. "\000\000\003\032" -- width = 800
+    .. "\000\000\001\144" -- height = 400
+    .. "\008\006\000\000\000"
+  local pf = io.open(tmp_png, "wb")
+  pf:write(fake_png_bytes)
+  pf:close()
+
+  local pw, ph = gfx.read_png_dimensions(tmp_png)
+  assert_eq(pw, 800, "Parsed PNG width (800) from IHDR")
+  assert_eq(ph, 400, "Parsed PNG height (400) from IHDR")
+
+  local dims = gfx.calc_image_cells(tmp_png, 60, 20)
+  assert_eq(dims.px_width == 800 and dims.px_height == 400, true, "calc_image_cells preserves pixel metadata")
+  assert_eq(dims.cols > 10 and dims.cols <= 60, true, "calc_image_cells fits within max_cols")
+  assert_eq(dims.rows >= 4 and dims.rows <= 20, true, "calc_image_cells fits within max_rows")
+
+  -- 3. Protocol sequence builders (Kitty Graphics Protocol, iTerm2 OSC 1337, tmux passthrough)
+  local k_seq = gfx.build_kitty_sequence(fake_png_bytes, { id = 42, row = 5, col = 3, cols = 40, rows = 10 })
+  assert_eq(k_seq:find("\027_Ga=T,f=100,t=d,i=42,c=40,r=10,C=1,q=2", 1, true) ~= nil, true, "Kitty transmit sequence contains proper flags")
+  assert_eq(k_seq:find("\027[5;3H", 1, true) ~= nil, true, "Kitty sequence positions cursor at target row/col")
+  assert_eq(gfx.build_kitty_delete(42), "\027_Ga=d,d=i,i=42,q=2\027\\", "Kitty delete sequence targets image ID")
+
+  local i_seq = gfx.build_iterm2_sequence(fake_png_bytes, { row = 5, col = 3, cols = 40, rows = 10 })
+  assert_eq(i_seq:find("\027]1337;File=inline=1;", 1, true) ~= nil, true, "iTerm2 OSC 1337 sequence formatted properly")
+
+  local tmux_wrapped = gfx.wrap_tmux("\027_Ga=d,d=a,q=2\027\\", { TMUX = "/tmp/tmux-1000/default,1,0" })
+  assert_eq(vim.startswith(tmux_wrapped, "\027Ptmux;"), true, "Tmux passthrough wraps escape sequences")
+
+  -- 4. mmdc CLI args & option-aware cache key invalidation
+  local code = "graph TD\n  A[Start] --> B[End]"
+  local k1 = mmdc_mod.cache_key(code, { theme = "dark", scale = 2 })
+  local k2 = mmdc_mod.cache_key(code, { theme = "forest", scale = 2 })
+  local k3 = mmdc_mod.cache_key(code, { theme = "dark", scale = 3 })
+  assert_eq(k1 ~= k2, true, "Cache key invalidates when theme changes")
+  assert_eq(k1 ~= k3, true, "Cache key invalidates when scale changes")
+
+  local built_args = mmdc_mod.build_args("/tmp/in.mmd", "/tmp/out.png", {
+    theme = "dark",
+    background = "transparent",
+    scale = 2,
+    width = 1200,
+    height = 800,
+    args = { "--quiet" },
+  })
+  local joined_args = table.concat(built_args, " ")
+  assert_eq(joined_args:find("-i /tmp/in.mmd", 1, true) ~= nil, true, "mmdc args include -i input")
+  assert_eq(joined_args:find("-o /tmp/out.png", 1, true) ~= nil, true, "mmdc args include -o output")
+  assert_eq(joined_args:find("-t dark", 1, true) ~= nil, true, "mmdc args include -t theme")
+  assert_eq(joined_args:find("-b transparent", 1, true) ~= nil, true, "mmdc args include -b background")
+  assert_eq(joined_args:find("-s 2", 1, true) ~= nil, true, "mmdc args include -s scale")
+  assert_eq(joined_args:find("-w 1200", 1, true) ~= nil, true, "mmdc args include -w width")
+  assert_eq(joined_args:find("-H 800", 1, true) ~= nil, true, "mmdc args include -H height")
+  assert_eq(joined_args:find("--quiet", 1, true) ~= nil, true, "mmdc args include extra args")
+
+  -- 5. Gating & toggling: mmdc only turns on when graphics terminal (WezTerm/libghostty) + mmdc available
+  local orig_is_supported = gfx.is_supported
+  local orig_is_available = mmdc_mod.is_available
+  local orig_renderer = config_mod.options.mermaid.renderer
+
+  -- Case A: Unsupported terminal -> refuses to turn on mmdc
+  gfx.is_supported = function() return false, nil end
+  mmdc_mod.is_available = function() return true end
+  local set_fail_term = sm_main.set_mermaid_renderer("mmdc")
+  assert_eq(set_fail_term, false, "set_mermaid_renderer('mmdc') rejected on unsupported terminal")
+  assert_eq(mermaid_mod.get_active_renderer() ~= "mmdc", true, "Active renderer does not switch to mmdc on unsupported terminal")
+
+  -- Case B: Supported terminal (libghostty), but mmdc missing -> refuses to turn on mmdc
+  gfx.is_supported = function() return true, "ghostty" end
+  mmdc_mod.is_available = function() return false end
+  local set_fail_bin = sm_main.set_mermaid_renderer("mmdc")
+  assert_eq(set_fail_bin, false, "set_mermaid_renderer('mmdc') rejected when mmdc CLI is missing")
+
+  -- Case C: Supported terminal (WezTerm / libghostty) + mmdc available -> turns on cleanly & appears in toggle cycle
+  gfx.is_supported = function() return true, "wezterm" end
+  mmdc_mod.is_available = function() return true end
+  local avail_list = mermaid_mod.get_available_renderers()
+  assert_eq(vim.tbl_contains(avail_list, "mmdc"), true, "mmdc included in available renderers on WezTerm/libghostty")
+
+  local set_ok = sm_main.set_mermaid_renderer("mmdc")
+  assert_eq(set_ok, true, "set_mermaid_renderer('mmdc') succeeds on WezTerm/libghostty with mmdc available")
+  assert_eq(mermaid_mod.get_active_renderer(), "mmdc", "Active renderer is now 'mmdc'")
+
+  -- Test inline rendering with cached PNG places reserved virt_lines & registers graphics placement
+  local orig_get_cached = mmdc_mod.get_cached_png
+  mmdc_mod.get_cached_png = function() return tmp_png, "mockhash" end
+
+  local mmdc_buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[mmdc_buf].filetype = "markdown"
+  vim.api.nvim_buf_set_lines(mmdc_buf, 0, -1, false, {
+    "# MMDC Inline PNG Test",
+    "```mermaid",
+    "graph TD",
+    "  A[Start] --> B[End]",
+    "```",
+  })
+  vim.api.nvim_win_set_buf(0, mmdc_buf)
+  mermaid_mod.render_inline(mmdc_buf)
+
+  local placements = gfx.get_placements(mmdc_buf)
+  assert_eq(vim.tbl_count(placements), 1, "Registered 1 inline PNG placement for mmdc diagram")
+
+  local mmdc_marks = vim.api.nvim_buf_get_extmarks(mmdc_buf, mermaid_mod.get_namespace(), 0, -1, { details = true })
+  local has_png_virt = false
+  for _, em in ipairs(mmdc_marks) do
+    local d = em[4]
+    if d.virt_lines and #d.virt_lines >= 5 then
+      local first_txt = d.virt_lines[1][1] and d.virt_lines[1][1][1] or ""
+      if first_txt:find("Mermaid PNG", 1, true) then
+        has_png_virt = true
+      end
+    end
+  end
+  assert_eq(has_png_virt, true, "Reserved virt_lines canvas created for inline mmdc PNG diagram")
+
+  require("super-markdown.render").clear(mmdc_buf)
+  assert_eq(vim.tbl_count(gfx.get_placements(mmdc_buf)), 0, "Clearing render removes registered inline PNG placements")
+
+  -- Toggle cycles cleanly through termaid -> internal -> mmdc -> termaid
+  sm_main.set_mermaid_renderer("termaid")
+  assert_eq(mermaid_mod.get_active_renderer(), "termaid", "Starts at termaid before full toggle cycle")
+  sm_main.toggle_mermaid_renderer()
+  assert_eq(mermaid_mod.get_active_renderer(), "internal", "Toggle 1: termaid -> internal")
+  sm_main.toggle_mermaid_renderer()
+  assert_eq(mermaid_mod.get_active_renderer(), "mmdc", "Toggle 2: internal -> mmdc (on WezTerm/libghostty)")
+  sm_main.toggle_mermaid_renderer()
+  assert_eq(mermaid_mod.get_active_renderer(), "termaid", "Toggle 3: mmdc -> termaid")
+
+  -- Interactive select_renderer via vim.ui.select
+  local orig_ui_select = vim.ui.select
+  local captured_items = nil
+  vim.ui.select = function(items, _, on_choice)
+    captured_items = items
+    for _, it in ipairs(items) do
+      if it.id == "mmdc" then
+        on_choice(it)
+        return
+      end
+    end
+  end
+  sm_main.select_mermaid_renderer()
+  vim.ui.select = orig_ui_select
+  assert_eq(captured_items ~= nil and #captured_items == 4, true, "select_mermaid_renderer presents all 4 renderer options")
+  assert_eq(mermaid_mod.get_active_renderer(), "mmdc", "select_mermaid_renderer switches to selected mmdc renderer")
+
+  -- Restore mocks & cleanup
+  mmdc_mod.get_cached_png = orig_get_cached
+  gfx.is_supported = orig_is_supported
+  mmdc_mod.is_available = orig_is_available
+  config_mod.options.mermaid.renderer = orig_renderer
+  pcall(os.remove, tmp_png)
+end)()
+
 print(string.format("\n=== Test Results: %d Passed, %d Failed ===", passed, failed))
 if failed > 0 then
   vim.cmd("cquit 1")

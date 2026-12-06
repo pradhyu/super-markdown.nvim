@@ -532,6 +532,7 @@ end
 --- @param target_lnum number|nil Source line number (optional)
 function M.toggle_header(target_lnum)
   local wins = M.resolve_windows()
+  ensure_folds_attached(wins)
   target_lnum = resolve_target_lnum(wins, target_lnum)
   if not target_lnum then return end
 
@@ -539,7 +540,20 @@ function M.toggle_header(target_lnum)
   local is_col = false
   if ok_sb and sb.is_collapsed(target_lnum) then
     is_col = true
-  elseif wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
+  elseif wins.preview_win and vim.api.nvim_win_is_valid(wins.preview_win) then
+    local ok_pp, pp = pcall(require, "super-markdown.preview_pane")
+    local p_lnum = ok_pp and pp.map_source_to_preview(target_lnum) or nil
+    if p_lnum and p_lnum > 0 then
+      local p_folded = vim.api.nvim_win_call(wins.preview_win, function()
+        return vim.fn.foldclosed(p_lnum)
+      end)
+      if p_folded ~= -1 then
+        is_col = true
+      end
+    end
+  end
+
+  if not is_col and wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
     local folded = vim.api.nvim_win_call(wins.source_win, function()
       return vim.fn.foldclosed(target_lnum)
     end)

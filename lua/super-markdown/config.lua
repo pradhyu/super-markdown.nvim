@@ -163,7 +163,7 @@ M.defaults = {
     syntax = true, -- syntax highlight raw mermaid diagram text in buffer
     inline = true, -- automatically render diagram in line inside the active buffer
     conceal_code = false, -- optionally conceal raw mermaid code block lines
-    renderer = "auto", -- "auto" (prefers termaid if installed, else internal), "termaid", "internal"
+    renderer = "auto", -- "auto" (prefers termaid if installed, else internal), "termaid", "internal", "mmdc"
     termaid = {
       cmd = "termaid", -- command or path to termaid CLI (string, e.g. "termaid", "python3 -m termaid", or table { "python3", "-m", "termaid" })
       args = {}, -- optional extra CLI flags passed to termaid
@@ -175,6 +175,21 @@ M.defaults = {
       width = nil, -- integer or nil (auto-fits buffer/window)
       ascii = false, -- use ASCII characters instead of Unicode box-drawing
       theme = nil, -- optional rich color theme
+    },
+    mmdc = {
+      cmd = "mmdc", -- command or path to mmdc CLI (string, e.g. "mmdc", "npx -y @mermaid-js/mermaid-cli", or table)
+      args = {}, -- optional extra CLI flags passed to mmdc
+      theme = nil, -- nil inherits mermaid.theme ("neutral", "dark", "default", "forest")
+      background = "transparent", -- background passed to mmdc -b ("transparent", "#1e1e2e", "white", etc.)
+      scale = 2, -- HiDPI scale factor passed to mmdc -s
+      width = nil, -- optional pixel width passed to mmdc -w
+      height = nil, -- optional pixel height passed to mmdc -H
+      config_file = nil, -- optional mermaid JSON config file passed to mmdc -c
+      puppeteer_config = nil, -- optional puppeteer JSON config file passed to mmdc -p
+      max_rows = 20, -- max terminal rows reserved for inline PNG diagrams
+      max_cols = nil, -- max terminal cols (nil = auto-fit window width)
+      protocol = "auto", -- "auto" (kitty graphics protocol for ghostty/libghostty/kitty/wezterm), "kitty", "iterm2"
+      terminals = { "wezterm", "ghostty", "kitty" }, -- terminals allowed to enable mmdc inline PNG rendering
     },
     backend = "auto", -- "auto" (wezterm/kitty/ghostty graphics or ascii), "wezterm", "kitty", "graphics", "ascii", "browser"
     api_url = "https://mermaid.ink/svg/",

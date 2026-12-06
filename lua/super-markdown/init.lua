@@ -47,6 +47,7 @@ function M.setup(user_opts)
   config.setup(user_opts)
   highlights.setup()
   pcall(function() require("super-markdown.mermaid.termaid").clear_cache() end)
+  pcall(function() require("super-markdown.mermaid.mmdc").clear_cache() end)
 
   -- Register global autocommands
   local augroup = vim.api.nvim_create_augroup("SuperMarkdownGlobal", { clear = true })
@@ -177,7 +178,7 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.toc, M.toc, "Table of Contents (Picker)")
   bmap("n", km.toc_sidebar, M.toc_sidebar, "Table of Contents (Sidebar)")
   bmap("n", km.mermaid_preview, M.mermaid_preview, "Mermaid Diagram Preview")
-  bmap("n", km.toggle_mermaid_renderer, M.toggle_mermaid_renderer, "Toggle Mermaid Renderer (Termaid / Internal)")
+  bmap("n", km.toggle_mermaid_renderer, M.toggle_mermaid_renderer, "Toggle Mermaid Renderer (Termaid / Internal / MMDC)")
   bmap("n", km.toggle_checkbox, M.checkbox_toggle, "Toggle Checkbox")
   bmap("n", km.format_table, M.table_format, "Format Markdown Table")
   bmap("n", km.follow_link, M.follow_link, "Follow Markdown Link")
@@ -341,6 +342,7 @@ M.toc_sidebar_pos = toc_sidebar.set_position
 M.mermaid_preview = mermaid.preview_under_cursor
 M.toggle_mermaid_renderer = mermaid.toggle_renderer
 M.set_mermaid_renderer = mermaid.set_renderer
+M.select_mermaid_renderer = mermaid.select_renderer
 M.get_mermaid_renderer = mermaid.get_active_renderer
 M.checkbox_toggle = checkbox.toggle
 M.table_format = table_tool.format
@@ -436,5 +438,6 @@ M.toggle_scroll_to_top = function() toc_sidebar.set_scroll_to_top("toggle") end
 M.cmd_join = function(bufnr, s, e) require("super-markdown.tools.cmd_format").join_one_line(bufnr, s, e) end
 M.cmd_split = function(bufnr, s, e, shell) require("super-markdown.tools.cmd_format").split_multiline(bufnr, s, e, shell) end
 M.cmd_toggle = function(bufnr, s, e, shell) require("super-markdown.tools.cmd_format").toggle_multiline(bufnr, s, e, shell) end
+M.help = function(ctx) require("super-markdown.help").toggle(ctx or "editor") end
 
 return M

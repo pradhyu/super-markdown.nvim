@@ -64,6 +64,9 @@ function M.clear(bufnr)
     if mermaid.get_namespace then
       vim.api.nvim_buf_clear_namespace(bufnr, mermaid.get_namespace(), 0, -1)
     end
+    if mermaid.graphics and mermaid.graphics.clear_buffer then
+      mermaid.graphics.clear_buffer(bufnr)
+    end
     skim.clear(bufnr)
   end
 end

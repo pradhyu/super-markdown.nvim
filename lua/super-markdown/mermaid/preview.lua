@@ -2,6 +2,8 @@ local config = require("super-markdown.config")
 local compiler = require("super-markdown.mermaid.compiler")
 local syntax = require("super-markdown.mermaid.syntax")
 local termaid = require("super-markdown.mermaid.termaid")
+local mmdc = require("super-markdown.mermaid.mmdc")
+local graphics = require("super-markdown.mermaid.graphics")
 local ascii_mod = require("super-markdown.mermaid.ascii")
 
 local M = {}
@@ -14,24 +16,10 @@ local function is_wsl()
   return vim.fn.has("wsl") == 1 or vim.env.WSL_DISTRO_NAME ~= nil or vim.env.WSL_INTEROP ~= nil
 end
 
---- Detect whether the active terminal supports native inline graphics (WezTerm Windows/WSL, Kitty, Ghostty)
---- @return string|nil terminal_type ("wezterm" | "kitty" | "ghostty" | nil)
+--- Detect whether the active terminal supports native inline graphics (WezTerm Windows/WSL, Ghostty/libghostty, Kitty)
+--- @return string|nil terminal_type ("wezterm" | "ghostty" | "kitty" | nil)
 function M.detect_graphics_terminal()
-  if vim.env.WEZTERM_EXECUTABLE ~= nil
-    or vim.env.WEZTERM_PANE ~= nil
-    or vim.env.TERM_PROGRAM == "WezTerm" then
-    return "wezterm"
-  end
-  if vim.env.KITTY_PID ~= nil
-    or (vim.env.TERM and vim.env.TERM:find("kitty") ~= nil) then
-    return "kitty"
-  end
-  if vim.env.GHOSTTY_RESOURCES_DIR ~= nil
-    or vim.env.TERM_PROGRAM == "ghostty"
-    or (vim.env.TERM and vim.env.TERM:find("ghostty") ~= nil) then
-    return "ghostty"
-  end
-  return nil
+  return graphics.detect_terminal()
 end
 
 --- Build the image display command for the detected graphics terminal (supports WezTerm Windows & WSL, Kitty, Ghostty)
@@ -178,7 +166,7 @@ function M.open(mermaid_code)
     border = p_opts.border or "rounded",
     title = string.format(" 󰡷 Mermaid Diagram Preview (%s) ", current_renderer),
     title_pos = "center",
-    footer = " [q/<Esc>] Close | [a] Image/ASCII | [t] Termaid/Internal | [w] Browser | [v] VS Code | [o] External ",
+    footer = " [q/<Esc>] Close | [a] Image/ASCII | [t] Cycle Renderer | [w] Browser | [v] VS Code | [o] External ",
     footer_pos = "center",
   })
 
@@ -216,11 +204,19 @@ function M.open(mermaid_code)
     set_keymap("<Esc>", M.close)
 
     set_keymap("t", function()
-      local next_r = (current_renderer == "termaid") and "internal" or "termaid"
-      if next_r == "termaid" and not termaid.is_available() then
-        vim.notify("SuperMarkdown: 'termaid' is not installed or found in PATH. Install with `pip install termaid`.", vim.log.levels.WARN)
+      local avail = mermaid_init.get_available_renderers and mermaid_init.get_available_renderers() or { "internal" }
+      if #avail <= 1 then
+        vim.notify("SuperMarkdown: Only 'internal' renderer is available. Install 'termaid' or 'mmdc' (in WezTerm/Ghostty/libghostty).", vim.log.levels.WARN)
         return
       end
+      local idx = 1
+      for i, r in ipairs(avail) do
+        if r == current_renderer then
+          idx = i
+          break
+        end
+      end
+      local next_r = avail[(idx % #avail) + 1]
       current_renderer = next_r
       config.options.mermaid.renderer = next_r
       if preview_win and vim.api.nvim_win_is_valid(preview_win) then
@@ -229,9 +225,32 @@ function M.open(mermaid_code)
           title_pos = "center",
         })
       end
-      latest_result = render_current_ascii()
-      M._show_ascii(latest_result, bind_keys)
-      vim.notify("SuperMarkdown: Switched Mermaid preview to " .. current_renderer .. " renderer 󰡷", vim.log.levels.INFO)
+      if current_renderer == "mmdc" then
+        mode = "image"
+        vim.notify("SuperMarkdown: Rendering Mermaid PNG via mmdc...", vim.log.levels.INFO)
+        mmdc.compile(mermaid_code, nil, function(err, res)
+          if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
+            return
+          end
+          if not err and res and res.png then
+            latest_result = vim.tbl_extend("force", latest_result or {}, res)
+            M._show_image(latest_result, width, height, bind_keys, function()
+              mode = "ascii"
+              M._show_ascii(render_current_ascii(), bind_keys)
+            end)
+          else
+            mode = "ascii"
+            latest_result = render_current_ascii()
+            M._show_ascii(latest_result, bind_keys)
+            vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+          end
+        end)
+      else
+        mode = "ascii"
+        latest_result = render_current_ascii()
+        M._show_ascii(latest_result, bind_keys)
+        vim.notify("SuperMarkdown: Switched Mermaid preview to " .. current_renderer .. " renderer 󰡷", vim.log.levels.INFO)
+      end
     end)
 
     set_keymap("s", function()

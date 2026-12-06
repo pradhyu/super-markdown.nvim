@@ -818,20 +818,50 @@ function M.compile_document(bufnr, win_width)
         local mermaid_init = require("super-markdown.mermaid")
         local active_renderer = mermaid_init.get_active_renderer and mermaid_init.get_active_renderer() or "internal"
         local hash = vim.fn.sha256(active_renderer .. ":" .. code .. ":" .. tostring(inner_max_w))
-        local diagram_lines = mermaid_cache[hash]
-        if not diagram_lines then
-          if active_renderer == "termaid" then
-            local termaid = require("super-markdown.mermaid.termaid")
-            local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, { max_width = inner_max_w })
-            local ok, t_res = termaid.render(code, t_opts)
-            if ok and t_res and t_res.text_lines and #t_res.text_lines > 0 then
-              diagram_lines = t_res.text_lines
+        local diagram_lines = nil
+        local mmdc_placement = nil
+
+        if active_renderer == "mmdc" then
+          local mmdc_mod = require("super-markdown.mermaid.mmdc")
+          local gfx_mod = require("super-markdown.mermaid.graphics")
+          local cached_png = mmdc_mod.get_cached_png(code)
+          if cached_png then
+            local max_cols = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_cols) or inner_max_w
+            local max_rows = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_rows) or 20
+            local dims = gfx_mod.calc_image_cells(cached_png, math.min(inner_max_w, max_cols), max_rows)
+            diagram_lines = {}
+            for _ = 1, dims.rows do
+              table.insert(diagram_lines, "")
             end
+            mmdc_placement = {
+              png_path = cached_png,
+              cols = dims.cols,
+              rows = dims.rows,
+            }
+          else
+            diagram_lines = { "Rendering Mermaid PNG via mmdc..." }
+            mmdc_mod.compile(code, nil, function(err, res)
+              if not err and res and res.png and M.is_open() then
+                M.refresh()
+              end
+            end)
           end
+        else
+          diagram_lines = mermaid_cache[hash]
           if not diagram_lines then
-            diagram_lines = ascii.render(code, { max_width = inner_max_w, bare = true })
+            if active_renderer == "termaid" then
+              local termaid = require("super-markdown.mermaid.termaid")
+              local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, { max_width = inner_max_w })
+              local ok, t_res = termaid.render(code, t_opts)
+              if ok and t_res and t_res.text_lines and #t_res.text_lines > 0 then
+                diagram_lines = t_res.text_lines
+              end
+            end
+            if not diagram_lines then
+              diagram_lines = ascii.render(code, { max_width = inner_max_w, bare = true })
+            end
+            mermaid_cache[hash] = diagram_lines
           end
-          mermaid_cache[hash] = diagram_lines
         end
 
         local diag_w = 38
@@ -851,6 +881,7 @@ function M.compile_document(bufnr, win_width)
             { 0, #header_str, "SuperMarkdownCodeBorder" },
             { 7, 7 + #title_badge, "SuperMarkdownMermaidReady" },
           },
+          mmdc_placement = mmdc_placement,
         })
         local p_block_start = #out_lines
 
@@ -1152,6 +1183,9 @@ function M.refresh()
   end
 
   vim.api.nvim_buf_clear_namespace(preview_buf, NS_ID, 0, -1)
+  local gfx_mod = require("super-markdown.mermaid.graphics")
+  gfx_mod.clear_buffer(preview_buf)
+  local has_mmdc_placements = false
 
   for p_idx, meta in ipairs(out_meta) do
     local lnum = p_idx - 1
@@ -1170,6 +1204,26 @@ function M.refresh()
         })
       end
     end
+    if meta.mmdc_placement then
+      gfx_mod.register_placement(preview_buf, {
+        png_path = meta.mmdc_placement.png_path,
+        anchor_lnum = p_idx,
+        row_offset = 1,
+        col_offset = 4,
+        cols = meta.mmdc_placement.cols,
+        rows = meta.mmdc_placement.rows,
+      })
+      has_mmdc_placements = true
+    end
+  end
+
+  if has_mmdc_placements and preview_win and vim.api.nvim_win_is_valid(preview_win) then
+    local target_win = preview_win
+    vim.schedule(function()
+      if vim.api.nvim_win_is_valid(target_win) then
+        gfx_mod.sync_window(target_win)
+      end
+    end)
   end
 
   local cur_win = vim.api.nvim_get_current_win()
@@ -2083,6 +2137,15 @@ function M.close()
 
   local win_to_close = (tp and tp.preview_win) or preview_win
   local buf_to_delete = (tp and tp.preview_buf) or preview_buf
+  local ok_gfx, gfx_mod = pcall(require, "super-markdown.mermaid.graphics")
+  if ok_gfx then
+    if win_to_close then
+      gfx_mod.clear_window(win_to_close)
+    end
+    if buf_to_delete then
+      gfx_mod.clear_buffer(buf_to_delete)
+    end
+  end
   local prev_win = resolve_source_win()
   local prev_buf = (tp and tp.source_buf) or source_buf
   local restore_lnum = 1
@@ -2231,6 +2294,11 @@ function M.open(opts)
     if toggle_lhs and toggle_lhs ~= "" then
       bmap("n", toggle_lhs, M.toggle, "Toggle Live Preview Pane")
     end
+    if km.toggle_mermaid_renderer and km.toggle_mermaid_renderer ~= "" then
+      bmap("n", km.toggle_mermaid_renderer, function()
+        require("super-markdown.mermaid").toggle_renderer()
+      end, "Toggle Mermaid Renderer (Termaid / Internal / MMDC)")
+    end
     bmap("n", "t", function()
       require("super-markdown.toc.sidebar").toggle()
     end, "Toggle Table of Contents Sidebar")
@@ -2322,6 +2390,9 @@ function M.open(opts)
         end
       end
     end, "Follow Link in Source Line")
+    bmap("n", "?", function()
+      require("super-markdown.help").toggle("viewer")
+    end, "Show Viewer & Sidebar Shortcut Help")
   end
 
   bind_preview_keys()

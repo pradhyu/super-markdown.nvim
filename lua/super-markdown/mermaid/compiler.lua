@@ -1,5 +1,6 @@
 local config = require("super-markdown.config")
 local ascii = require("super-markdown.mermaid.ascii")
+local mmdc = require("super-markdown.mermaid.mmdc")
 
 local M = {}
 
@@ -12,16 +13,16 @@ local function get_cache_dir()
 end
 
 function M.compile(mermaid_code, callback)
-  local hash = vim.fn.sha256(mermaid_code)
+  local hash = mmdc.cache_key(mermaid_code)
   local cache_dir = get_cache_dir()
   local png_path = string.format("%s/%s.png", cache_dir, hash)
   local svg_path = string.format("%s/%s.svg", cache_dir, hash)
-  local mmd_path = string.format("%s/%s.mmd", cache_dir, hash)
 
-  -- Check if cached PNG already exists
-  if vim.fn.filereadable(png_path) == 1 then
+  -- Check if cached PNG already exists (option-aware cache key)
+  local cached_png = mmdc.get_cached_png(mermaid_code)
+  if cached_png then
     callback(nil, {
-      png = png_path,
+      png = cached_png,
       svg = svg_path,
       hash = hash,
       ascii = ascii.render(mermaid_code),
@@ -30,38 +31,22 @@ function M.compile(mermaid_code, callback)
     return
   end
 
-  -- Write raw mmd to cache
-  local mmd_file = io.open(mmd_path, "w")
-  if mmd_file then
-    mmd_file:write(mermaid_code)
-    mmd_file:close()
-  end
-
-  -- Check if local mmdc is available (Linux/macOS/WSL/Windows)
-  local mmdc_bin = nil
-  for _, candidate in ipairs({ "mmdc", "mmdc.cmd", "mmdc.exe" }) do
-    if vim.fn.executable(candidate) == 1 then
-      mmdc_bin = candidate
-      break
-    end
-  end
-
-  if mmdc_bin then
-    local theme = config.options.mermaid.theme or "dark"
-    vim.system({ mmdc_bin, "-i", mmd_path, "-o", png_path, "-b", "transparent", "-t", theme, "-s", "2" }, {}, function(obj)
-      vim.schedule(function()
-        if obj.code == 0 and vim.fn.filereadable(png_path) == 1 then
-          callback(nil, {
-            png = png_path,
-            svg = svg_path,
-            hash = hash,
-            ascii = ascii.render(mermaid_code),
-            cached = false,
-          })
-        else
-          M.compile_via_api(mermaid_code, hash, svg_path, png_path, callback)
-        end
-      end)
+  -- Prefer local mmdc CLI when available (proper PNG conversion with full config options)
+  if mmdc.is_available() then
+    mmdc.compile(mermaid_code, nil, function(err, res)
+      if not err and res and res.png then
+        callback(nil, {
+          png = res.png,
+          svg = svg_path,
+          hash = res.hash or hash,
+          width = res.width,
+          height = res.height,
+          ascii = ascii.render(mermaid_code),
+          cached = res.cached or false,
+        })
+      else
+        M.compile_via_api(mermaid_code, hash, svg_path, png_path, callback)
+      end
     end)
     return
   end

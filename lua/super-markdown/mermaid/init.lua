@@ -2,22 +2,32 @@ local preview = require("super-markdown.mermaid.preview")
 local ascii = require("super-markdown.mermaid.ascii")
 local syntax = require("super-markdown.mermaid.syntax")
 local termaid = require("super-markdown.mermaid.termaid")
+local mmdc = require("super-markdown.mermaid.mmdc")
+local graphics = require("super-markdown.mermaid.graphics")
 local config = require("super-markdown.config")
 
 local M = {}
 M.syntax = syntax
 M.termaid = termaid
+M.mmdc = mmdc
+M.graphics = graphics
 
 local NS_ID = vim.api.nvim_create_namespace("super_markdown_mermaid")
 local diagram_cache = {} -- key (renderer:hash) -> virt_lines
 
 function M.clear_cache()
   diagram_cache = {}
+  mmdc.clear_cache()
 end
 
 function M.get_active_renderer()
   local r = (config.options.mermaid and config.options.mermaid.renderer) or "auto"
-  if r == "termaid" then
+  if r == "mmdc" then
+    if mmdc.can_render() then
+      return "mmdc"
+    end
+    return termaid.is_available() and "termaid" or "internal"
+  elseif r == "termaid" then
     return "termaid"
   elseif r == "internal" then
     return "internal"
@@ -28,12 +38,28 @@ function M.get_active_renderer()
 end
 
 function M.set_renderer(name)
-  if name ~= "auto" and name ~= "termaid" and name ~= "internal" then
-    vim.notify("SuperMarkdown: Invalid mermaid renderer '" .. tostring(name) .. "'. Choose 'auto', 'termaid', or 'internal'.", vim.log.levels.WARN)
-    return
+  if name == nil or name == "" then
+    M.select_renderer()
+    return true
   end
+  if name ~= "auto" and name ~= "termaid" and name ~= "internal" and name ~= "mmdc" then
+    vim.notify("SuperMarkdown: Invalid mermaid renderer '" .. tostring(name) .. "'. Choose 'auto', 'termaid', 'internal', or 'mmdc'.", vim.log.levels.WARN)
+    return false
+  end
+  if name == "mmdc" then
+    local ok, reason = mmdc.can_render()
+    if not ok then
+      if reason == "terminal_unsupported" then
+        vim.notify("SuperMarkdown: 'mmdc' PNG renderer requires a graphics terminal (WezTerm, Ghostty/libghostty, or Kitty).", vim.log.levels.WARN)
+      else
+        vim.notify("SuperMarkdown: 'mmdc' CLI is not found in PATH. Install with `npm install -g @mermaid-js/mermaid-cli`.", vim.log.levels.WARN)
+      end
+      return false
+    end
+  end
+  graphics.clear_all()
   config.options.mermaid.renderer = name
-  M.clear_cache()
+  diagram_cache = {}
   local active = M.get_active_renderer()
   vim.notify(string.format("SuperMarkdown: Mermaid renderer set to '%s' (active: %s) 󰡷", name, active), vim.log.levels.INFO)
   M.render_status()
@@ -41,15 +67,96 @@ function M.set_renderer(name)
   if pp and pp.is_open and pp.is_open() then
     pp.refresh()
   end
+  return true
+end
+
+function M.select_renderer()
+  local active = M.get_active_renderer()
+  local configured = (config.options.mermaid and config.options.mermaid.renderer) or "auto"
+  local termaid_ok = termaid.is_available()
+  local mmdc_ok, mmdc_info = mmdc.can_render()
+
+  local mmdc_desc
+  if mmdc_ok then
+    mmdc_desc = string.format("PNG via mmdc (%s)", tostring(mmdc_info))
+  elseif mmdc_info == "terminal_unsupported" then
+    mmdc_desc = "unavailable — requires WezTerm, Ghostty/libghostty, or Kitty"
+  else
+    mmdc_desc = "unavailable — install @mermaid-js/mermaid-cli"
+  end
+
+  local items = {
+    {
+      id = "termaid",
+      label = string.format(
+        "termaid  — %s%s",
+        termaid_ok and "CLI Unicode renderer (available)" or "not installed (pip install termaid)",
+        active == "termaid" and " [active]" or ""
+      ),
+    },
+    {
+      id = "internal",
+      label = string.format(
+        "internal — Built-in pure-Lua ASCII/Unicode renderer%s",
+        active == "internal" and " [active]" or ""
+      ),
+    },
+    {
+      id = "mmdc",
+      label = string.format(
+        "mmdc     — %s%s",
+        mmdc_desc,
+        active == "mmdc" and " [active]" or ""
+      ),
+    },
+    {
+      id = "auto",
+      label = string.format(
+        "auto     — Auto-select (prefers termaid, else internal)%s",
+        configured == "auto" and " [configured]" or ""
+      ),
+    },
+  }
+
+  vim.ui.select(items, {
+    prompt = "Select Mermaid Renderer:",
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if choice and choice.id then
+      M.set_renderer(choice.id)
+    end
+  end)
+end
+
+function M.get_available_renderers()
+  local list = {}
+  if termaid.is_available() then
+    table.insert(list, "termaid")
+  end
+  table.insert(list, "internal")
+  if mmdc.can_render() then
+    table.insert(list, "mmdc")
+  end
+  return list
 end
 
 function M.toggle_renderer()
   local active = M.get_active_renderer()
-  local next_renderer = (active == "termaid") and "internal" or "termaid"
-  if next_renderer == "termaid" and not termaid.is_available() then
-    vim.notify("SuperMarkdown: 'termaid' CLI is not found in PATH or installed. Run `pip install termaid` to use termaid.", vim.log.levels.WARN)
+  local avail = M.get_available_renderers()
+  if #avail <= 1 then
+    vim.notify("SuperMarkdown: Only 'internal' Mermaid renderer is available. Install 'termaid' (`pip install termaid`) or 'mmdc' (`npm i -g @mermaid-js/mermaid-cli` in WezTerm/Ghostty/libghostty).", vim.log.levels.WARN)
     return
   end
+  local idx = 1
+  for i, r in ipairs(avail) do
+    if r == active then
+      idx = i
+      break
+    end
+  end
+  local next_renderer = avail[(idx % #avail) + 1]
   M.set_renderer(next_renderer)
 end
 
@@ -129,8 +236,9 @@ function M.render_inline(bufnr, ns_id, opts)
   opts = opts or config.options.mermaid or {}
 
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
-  -- Always clear standalone mermaid namespace so diagrams never duplicate across BufEnter/TextChanged
+  -- Always clear standalone mermaid namespace & active inline graphics so diagrams never duplicate
   pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_ID, 0, -1)
+  graphics.clear_buffer(bufnr)
   -- Also remove any previously placed mermaid badge/diagram extmarks in ns_id if ns_id differs from NS_ID
   if ns_id ~= NS_ID then
     for idx_clear = 1, 64 do
@@ -141,39 +249,90 @@ function M.render_inline(bufnr, ns_id, opts)
   if opts.enabled == false or opts.inline == false then return end
 
   local blocks = M.get_blocks(bufnr)
+  local active_renderer = M.get_active_renderer()
+  local preview_pane_open = package.loaded["super-markdown.preview_pane"]
+    and package.loaded["super-markdown.preview_pane"].is_open()
+  local has_mmdc_placements = false
 
   for b_idx, block in ipairs(blocks) do
     local code = block.code
     local hash = vim.fn.sha256(code)
-    local active_renderer = M.get_active_renderer()
     local cache_key = active_renderer .. ":" .. hash
+    local virt_lines = nil
 
-    local virt_lines = diagram_cache[cache_key]
-    if not virt_lines then
-      local rendered_ok = false
-      if active_renderer == "termaid" then
-        local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, opts.termaid or {})
-        local ok, t_res = termaid.render(code, t_opts)
-        if ok and t_res and t_res.virt_lines and #t_res.virt_lines > 0 then
-          virt_lines = t_res.virt_lines
-          rendered_ok = true
+    if active_renderer == "mmdc" then
+      local cached_png = mmdc.get_cached_png(code)
+      if cached_png then
+        local winid = vim.fn.bufwinid(bufnr)
+        local win_w = (winid ~= -1 and vim.api.nvim_win_is_valid(winid)) and vim.api.nvim_win_get_width(winid) or 80
+        local max_cols = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_cols) or math.max(24, win_w - 6)
+        local max_rows = (config.options.mermaid.mmdc and config.options.mermaid.mmdc.max_rows) or 20
+        local dims = graphics.calc_image_cells(cached_png, max_cols, max_rows)
+
+        local dim_label = (dims.px_width and dims.px_height)
+          and string.format("󰡷 Mermaid PNG [mmdc · %dx%d]", dims.px_width, dims.px_height)
+          or "󰡷 Mermaid PNG [mmdc]"
+        virt_lines = { { { "  " .. dim_label, "SuperMarkdownMermaidReady" } } }
+        for _ = 1, dims.rows do
+          table.insert(virt_lines, { { "", "None" } })
         end
-      end
 
-      if not rendered_ok then
-        local ascii_lines = ascii.render(code)
-        virt_lines = {}
-        for idx, l in ipairs(ascii_lines) do
-          if idx == 1 then
-            table.insert(virt_lines, { { l, "SuperMarkdownMermaidReady" } })
-          elseif ascii.tokenize_line then
-            table.insert(virt_lines, ascii.tokenize_line(l))
-          else
-            table.insert(virt_lines, { { l, "SuperMarkdownTableBorder" } })
+        if not preview_pane_open then
+          graphics.register_placement(bufnr, {
+            png_path = cached_png,
+            anchor_lnum = block.end_lnum,
+            row_offset = 2, -- 1 line after closing fence + 1 line for PNG header badge
+            col_offset = 2,
+            cols = dims.cols,
+            rows = dims.rows,
+          })
+          has_mmdc_placements = true
+        end
+      else
+        virt_lines = {
+          { { "  󰡷 Rendering Mermaid PNG via mmdc...", "SuperMarkdownMermaidReady" } },
+        }
+        mmdc.compile(code, nil, function(err, res)
+          if not vim.api.nvim_buf_is_valid(bufnr) then
+            return
+          end
+          if err or not (res and res.png) then
+            vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+            return
+          end
+          if M.get_active_renderer() == "mmdc" then
+            M.render_status(bufnr)
+          end
+        end)
+      end
+    else
+      virt_lines = diagram_cache[cache_key]
+      if not virt_lines then
+        local rendered_ok = false
+        if active_renderer == "termaid" then
+          local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, opts.termaid or {})
+          local ok, t_res = termaid.render(code, t_opts)
+          if ok and t_res and t_res.virt_lines and #t_res.virt_lines > 0 then
+            virt_lines = t_res.virt_lines
+            rendered_ok = true
           end
         end
+
+        if not rendered_ok then
+          local ascii_lines = ascii.render(code)
+          virt_lines = {}
+          for idx, l in ipairs(ascii_lines) do
+            if idx == 1 then
+              table.insert(virt_lines, { { l, "SuperMarkdownMermaidReady" } })
+            elseif ascii.tokenize_line then
+              table.insert(virt_lines, ascii.tokenize_line(l))
+            else
+              table.insert(virt_lines, { { l, "SuperMarkdownTableBorder" } })
+            end
+          end
+        end
+        diagram_cache[cache_key] = virt_lines
       end
-      diagram_cache[cache_key] = virt_lines
     end
 
     -- 1. Attach live rendered diagram as virt_lines right beneath the block
@@ -182,9 +341,7 @@ function M.render_inline(bufnr, ns_id, opts)
     -- Use priority 85 (below codeblock bottom border priority 90) so the codeblock's
     -- ╰────╯ border closes the code fence before the diagram box begins, and use a
     -- deterministic extmark id per block so it can never stack duplicates.
-    local preview_pane_open = package.loaded["super-markdown.preview_pane"]
-      and package.loaded["super-markdown.preview_pane"].is_open()
-    if not preview_pane_open then
+    if not preview_pane_open and virt_lines then
       pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, block.end_lnum - 1, 0, {
         id = 900000 + b_idx * 2,
         virt_lines = virt_lines,
@@ -227,6 +384,17 @@ function M.render_inline(bufnr, ns_id, opts)
         syntax.highlight_block(bufnr, ns_id, block.start_lnum, block.end_lnum - 2)
       end
     end
+  end
+
+  if has_mmdc_placements then
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        local winid = vim.fn.bufwinid(bufnr)
+        if winid ~= -1 and vim.api.nvim_win_is_valid(winid) then
+          graphics.sync_window(winid)
+        end
+      end
+    end)
   end
 end
 

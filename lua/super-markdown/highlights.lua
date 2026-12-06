@@ -162,9 +162,10 @@ function M.setup()
   set_hl("SuperMarkdownMermaidString", { fg = str_fg })
   set_hl("SuperMarkdownMermaidNumber", { fg = const_fg })
 
-  -- TOC Sidebar (Matching exact Markdown colors)
+  -- TOC Sidebar (High-contrast inverted active highlight)
   set_hl("SuperMarkdownTocTitle", { fg = fn_fg, bold = true })
-  set_hl("SuperMarkdownTocActive", { bg = cursorline_bg, bold = true })
+  set_hl("SuperMarkdownTocActive", { fg = normal_bg, bg = fn_fg, bold = true })
+  set_hl("SuperMarkdownTocActiveIndicator", { fg = normal_bg, bg = fn_fg, bold = true })
   for i = 1, 6 do
     set_hl("SuperMarkdownTocH" .. i, { link = "SuperMarkdownH" .. i })
   end
