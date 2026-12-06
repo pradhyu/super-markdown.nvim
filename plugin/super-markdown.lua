@@ -11,12 +11,17 @@ local subcommands = {
   zen_toggle = function() require("super-markdown").zen() end,
   preview = function() require("super-markdown").preview_pane() end,
   preview_pane = function() require("super-markdown").preview_pane() end,
+  preview_builtin = function() require("super-markdown").preview_pane({ mode = "builtin" }) end,
   web = function() require("super-markdown").web_preview() end,
   web_preview = function() require("super-markdown").web_preview() end,
   web_side = function() require("super-markdown").web_preview_side() end,
+  web_nvim = function() require("super-markdown").web_preview_nvim() end,
+  web_external = function() require("super-markdown").web_preview_external() end,
+  web_mode = function(args) require("super-markdown").web_preview_mode(args and args[2]) end,
   vellum = function() require("super-markdown").web_preview_side() end,
   web_stop = function() require("super-markdown").web_preview_stop() end,
   browser = function() require("super-markdown").web_preview() end,
+  browser_external = function() require("super-markdown").web_preview_external() end,
   vscode = function() require("super-markdown").open_vscode() end,
   vscode_new = function() require("super-markdown").open_vscode(nil, { new_window = true }) end,
   preview_only = function(args) require("super-markdown").reader_mode(args and args[2]) end,
@@ -219,6 +224,15 @@ end, {
         return matches
       elseif sub == "mermaid_theme" then
         local opts = { "toggle", "dark", "light", "auto", "forest", "neutral", "default" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "web_mode" then
+        local opts = { "nvim", "builtin", "external", "cycle" }
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then

@@ -2649,6 +2649,27 @@ function M.open(opts)
 end
 
 function M.toggle(opts)
+  opts = opts or {}
+  local pane_cfg = (config.options and config.options.preview_pane) or {}
+  local mode = opts.mode or pane_cfg.mode or "builtin"
+  if mode == "browser" or mode == "nvim" or mode == "carbonyl" then
+    local web = require("super-markdown.web_preview")
+    if web.is_terminal_open() then
+      web.stop()
+    else
+      web.start(nil, { in_nvim = true, open_browser = true })
+    end
+    return
+  elseif mode == "external" then
+    local web = require("super-markdown.web_preview")
+    if web.is_running() then
+      web.stop()
+    else
+      web.start_external(nil, { open_browser = true })
+    end
+    return
+  end
+
   if M.is_open() then
     local cur_win = vim.api.nvim_get_current_win()
     local cur_buf = vim.api.nvim_win_get_buf(cur_win)

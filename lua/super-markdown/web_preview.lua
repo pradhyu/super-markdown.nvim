@@ -12,6 +12,9 @@ local active_tick = -1
 local active_version = 0
 local active_cursor_line = 1
 local active_total_lines = 1
+local term_win = nil
+local term_buf = nil
+local term_job_id = nil
 local AUGROUP = vim.api.nvim_create_augroup("SuperMarkdownWebPreview", { clear = true })
 
 --- Detect WSL environment
@@ -125,6 +128,220 @@ if ($exe) {
   end
 
   return M.open_url(url)
+end
+
+--- Detect an installed terminal browser suitable for embedding inside a Neovim :terminal split
+--- @param preferred? string ("auto" | binary name or path)
+--- @return string|nil bin
+function M.detect_terminal_browser(preferred)
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  local pref = preferred or web_cfg.terminal_browser or "auto"
+
+  if pref and pref ~= "" and pref ~= "auto" then
+    local expanded = vim.fn.expand(pref)
+    if vim.fn.executable(expanded) == 1 then
+      return expanded
+    end
+    return nil
+  end
+
+  local candidates = {
+    "carbonyl",
+    vim.fn.expand("~/.local/bin/carbonyl"),
+    vim.fn.expand("~/.local/share/super-markdown/carbonyl/node_modules/.bin/carbonyl"),
+  }
+  for _, cand in ipairs(candidates) do
+    if cand and cand ~= "" and vim.fn.executable(cand) == 1 then
+      return cand
+    end
+  end
+
+  return nil
+end
+
+--- Build the command argv to launch the terminal browser inside Neovim
+--- @param url string
+--- @param opts? table { terminal_browser?: string, terminal_browser_args?: string[] }
+--- @return string[]|nil cmd, string|nil bin
+function M.build_terminal_browser_cmd(url, opts)
+  opts = opts or {}
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  local bin = M.detect_terminal_browser(opts.terminal_browser)
+  if not bin then
+    return nil, nil
+  end
+
+  local cmd = { bin }
+  local extra = opts.terminal_browser_args or web_cfg.terminal_browser_args or {}
+  for _, arg in ipairs(extra) do
+    table.insert(cmd, arg)
+  end
+  table.insert(cmd, url)
+  return cmd, bin
+end
+
+--- Check whether the in-Neovim terminal browser split is currently open
+--- @return boolean
+function M.is_terminal_open()
+  return term_win ~= nil
+    and vim.api.nvim_win_is_valid(term_win)
+    and term_buf ~= nil
+    and vim.api.nvim_buf_is_valid(term_buf)
+end
+
+--- Close the in-Neovim terminal browser split and stop its process
+function M.close_terminal()
+  local job = term_job_id
+  local win = term_win
+  local buf = term_buf
+  term_job_id = nil
+  term_win = nil
+  term_buf = nil
+
+  if job and job > 0 then
+    pcall(vim.fn.jobstop, job)
+  end
+  if win and vim.api.nvim_win_is_valid(win) then
+    pcall(vim.api.nvim_win_close, win, true)
+  end
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  end
+end
+
+--- Open a URL inside a Neovim :terminal split using Carbonyl (or configured terminal browser)
+--- @param url string
+--- @param opts? table { split?: string, split_width?: number, focus?: boolean, terminal_browser?: string, terminal_browser_args?: string[] }
+--- @return boolean opened
+function M.open_in_terminal(url, opts)
+  opts = opts or {}
+  local cmd = M.build_terminal_browser_cmd(url, opts)
+  if not cmd then
+    return false
+  end
+
+  -- Reuse existing terminal browser split if already running (the page live-polls /api/state)
+  if M.is_terminal_open() then
+    if opts.focus then
+      pcall(vim.api.nvim_set_current_win, term_win)
+    end
+    return true
+  end
+
+  -- Clean up any stale buffer/job handles before opening a fresh split
+  M.close_terminal()
+
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  local split_mode = opts.split or web_cfg.split or "vsplit"
+  local split_width = opts.split_width or web_cfg.split_width or 0.5
+  local source_win = vim.api.nvim_get_current_win()
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+
+  local win
+  if split_mode == "float" then
+    local cols = vim.o.columns
+    local lines = vim.o.lines
+    local w = math.max(40, math.floor(cols * 0.85))
+    local h = math.max(15, math.floor(lines * 0.85))
+    win = vim.api.nvim_open_win(buf, true, {
+      relative = "editor",
+      width = w,
+      height = h,
+      row = math.max(1, math.floor((lines - h) / 2) - 1),
+      col = math.max(0, math.floor((cols - w) / 2)),
+      style = "minimal",
+      border = "rounded",
+      title = " SuperMarkdown Browser Preview ",
+      title_pos = "center",
+    })
+  elseif split_mode == "tab" then
+    vim.cmd("tabnew")
+    win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+  elseif split_mode == "split" then
+    vim.cmd("botright split")
+    win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+  else
+    vim.cmd("botright vsplit")
+    win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+    local target_w = split_width > 0 and split_width < 1
+      and math.max(40, math.floor(vim.o.columns * split_width))
+      or math.max(40, math.floor(split_width))
+    pcall(vim.api.nvim_win_set_width, win, target_w)
+  end
+
+  pcall(vim.api.nvim_set_option_value, "number", false, { win = win })
+  pcall(vim.api.nvim_set_option_value, "relativenumber", false, { win = win })
+  pcall(vim.api.nvim_set_option_value, "signcolumn", "no", { win = win })
+  pcall(vim.api.nvim_set_option_value, "foldcolumn", "0", { win = win })
+
+  term_win = win
+  term_buf = buf
+
+  local term_opts = {
+    on_exit = function()
+      vim.schedule(function()
+        if term_buf == buf then
+          term_job_id = nil
+          if term_win and vim.api.nvim_win_is_valid(term_win) then
+            pcall(vim.api.nvim_win_close, term_win, true)
+          end
+          term_win = nil
+          term_buf = nil
+        end
+      end)
+    end,
+  }
+
+  local ok_term, job_id
+  if vim.fn.has("nvim-0.11") == 1 then
+    term_opts.term = true
+    ok_term, job_id = pcall(vim.fn.jobstart, cmd, term_opts)
+  else
+    ok_term, job_id = pcall(vim.fn.termopen, cmd, term_opts)
+  end
+
+  if not ok_term or not job_id or job_id <= 0 then
+    M.close_terminal()
+    if source_win and vim.api.nvim_win_is_valid(source_win) then
+      pcall(vim.api.nvim_set_current_win, source_win)
+    end
+    return false
+  end
+
+  term_job_id = job_id
+
+  vim.keymap.set("n", "q", function()
+    M.close_terminal()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Close SuperMarkdown Browser Preview" })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = AUGROUP,
+    buffer = buf,
+    once = true,
+    callback = function()
+      if term_buf == buf then
+        local j = term_job_id
+        term_job_id = nil
+        term_win = nil
+        term_buf = nil
+        if j and j > 0 then
+          pcall(vim.fn.jobstop, j)
+        end
+      end
+    end,
+  })
+
+  if not opts.focus and source_win and vim.api.nvim_win_is_valid(source_win) then
+    pcall(vim.api.nvim_set_current_win, source_win)
+  end
+
+  return true
 end
 
 --- Open current Markdown file in VS Code at current cursor line:col
@@ -672,13 +889,62 @@ function M.start(bufnr, opts)
     end,
   })
 
-  if server and server_port then
-    local url = string.format("http://127.0.0.1:%d/", server_port)
+  local function resolve_open_mode()
+    if opts.external then
+      return "external"
+    end
+    if opts.in_nvim == true then
+      return "nvim"
+    end
+    if opts.builtin or opts.open_in == "builtin" or opts.open_in == "pane" then
+      return "builtin"
+    end
+    if opts.open_in then
+      return opts.open_in
+    end
+    local web_cfg = (config.options and config.options.web_preview) or {}
+    local mode = web_cfg.open_in or "nvim"
+    if mode == "pane" then
+      return "builtin"
+    end
+    if opts.in_nvim == false and mode == "nvim" then
+      return "external"
+    end
+    return mode
+  end
+
+  local open_mode = resolve_open_mode()
+  if opts.open_browser ~= false and open_mode == "builtin" then
+    local preview_pane = require("super-markdown.preview_pane")
+    preview_pane.open()
+    return server_port, server_port and string.format("http://127.0.0.1:%d/", server_port) or nil
+  end
+
+  local function open_preview(url)
+    if opts.open_browser == false then
+      return
+    end
+
+    if open_mode == "nvim" then
+      if M.open_in_terminal(url, opts) then
+        return
+      end
+      vim.notify(
+        "SuperMarkdown: 'carbonyl' not found for in-Neovim browser preview (install with 'npm i -g carbonyl'). Falling back to external browser.",
+        vim.log.levels.WARN
+      )
+    end
+
     if opts.side_by_side then
       M.open_app_window(url)
-    elseif opts.open_browser ~= false then
+    else
       M.open_url(url)
     end
+  end
+
+  if server and server_port then
+    local url = string.format("http://127.0.0.1:%d/", server_port)
+    open_preview(url)
     vim.notify("SuperMarkdown Web Preview running at " .. url, vim.log.levels.INFO)
     return server_port, url
   end
@@ -737,25 +1003,63 @@ function M.start(bufnr, opts)
   end)
 
   local url = string.format("http://127.0.0.1:%d/", server_port)
-  if opts.side_by_side then
-    M.open_app_window(url)
-  elseif opts.open_browser ~= false then
-    M.open_url(url)
-  end
+  open_preview(url)
   vim.notify(string.format("SuperMarkdown Live Web Preview started at %s (Mermaid.js + Git Diff)", url), vim.log.levels.INFO)
   return server_port, url
 end
 
---- Launch a Vellum-style chromeless browser preview window side-by-side with Neovim (Windows WezTerm, WSL, Linux, macOS)
+--- Launch a side-by-side browser preview (in-Neovim vsplit via Carbonyl by default, or external chromeless window)
 function M.start_side_by_side(bufnr, opts)
-  opts = vim.tbl_extend("force", opts or {}, { side_by_side = true, open_browser = true })
+  opts = vim.tbl_extend("force", opts or {}, { side_by_side = true, split = (opts and opts.split) or "vsplit", open_browser = true })
   return M.start(bufnr, opts)
 end
 
---- Stop the live web preview server
+--- Launch the live web preview explicitly inside a Neovim :terminal split (Carbonyl)
+function M.start_nvim(bufnr, opts)
+  opts = vim.tbl_extend("force", opts or {}, { in_nvim = true, open_browser = true })
+  return M.start(bufnr, opts)
+end
+
+--- Launch the live web preview explicitly in an external OS browser window
+function M.start_external(bufnr, opts)
+  opts = vim.tbl_extend("force", opts or {}, { external = true, open_browser = true })
+  return M.start(bufnr, opts)
+end
+
+--- Set or cycle web_preview.open_in ("nvim" | "external" | "builtin")
+--- @param mode? string
+--- @return string active_mode
+function M.set_open_in(mode)
+  config.options.web_preview = config.options.web_preview or {}
+  local cur = config.options.web_preview.open_in or "nvim"
+  local valid = { nvim = "nvim", external = "external", builtin = "builtin", pane = "builtin" }
+  local next_mode
+  if not mode or mode == "" or mode == "cycle" or mode == "toggle" then
+    local order = { "nvim", "builtin", "external" }
+    local idx = 1
+    for i, m in ipairs(order) do
+      if m == (valid[cur] or "nvim") then
+        idx = i
+        break
+      end
+    end
+    next_mode = order[(idx % #order) + 1]
+  elseif valid[mode] then
+    next_mode = valid[mode]
+  else
+    vim.notify("SuperMarkdown: Invalid web preview mode '" .. tostring(mode) .. "' (use: nvim, builtin, external)", vim.log.levels.WARN)
+    return cur
+  end
+  config.options.web_preview.open_in = next_mode
+  vim.notify("SuperMarkdown: Web Preview Mode ➔ " .. next_mode, vim.log.levels.INFO)
+  return next_mode
+end
+
+--- Stop the live web preview server (and close any in-Neovim browser split)
 --- @param silent? boolean
 function M.stop(silent)
   vim.api.nvim_clear_autocmds({ group = AUGROUP })
+  M.close_terminal()
   if server then
     pcall(function() server:close() end)
     server = nil

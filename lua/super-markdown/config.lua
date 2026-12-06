@@ -230,6 +230,7 @@ M.defaults = {
 
   -- Live Read-Only Side Preview Pane options
   preview_pane = {
+    mode = "builtin",          -- "builtin" (native Neovim split) | "browser" (Carbonyl in Neovim split) | "external" (OS browser)
     position = "right",        -- "left" or "right"
     width = 0.5,               -- fraction of screen width (0.0-1.0) or fixed column count
     wrap = false,              -- keep 2D ASCII Mermaid diagrams & box tables intact without soft-wrap
@@ -270,9 +271,14 @@ M.defaults = {
     max_ghost_lines = 12,        -- max ghost lines rendered inline per hunk before collapsing
   },
 
-  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in browser, ideal for Windows Terminal / WSL)
+  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in Neovim terminal split, external browser, or built-in split)
   web_preview = {
     port = 0,                    -- 0 = auto-pick available localhost port
+    open_in = "nvim",            -- "nvim" (Carbonyl full browser in Neovim split) | "external" (OS browser) | "builtin" (native Neovim split preview)
+    terminal_browser = "auto",   -- "auto" (detect carbonyl) | binary name or path
+    terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
+    split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"
+    split_width = 0.5,           -- fraction (0-1) or columns for vsplit
   },
 
   -- Focus Mode (Spotlight active block, dim others)

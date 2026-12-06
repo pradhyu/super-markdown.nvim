@@ -92,10 +92,65 @@ assert_eq(web.is_running(), false, "web.stop() shut down server cleanly")
 -- [Test 3] VS Code opener safety on unsaved buffer & public API wiring
 print("\n[Test 3] VS Code opener & public API wiring")
 assert_eq(type(sm.web_preview), "function", "sm.web_preview exported")
+assert_eq(type(sm.web_preview_external), "function", "sm.web_preview_external exported")
+assert_eq(type(sm.web_preview_close), "function", "sm.web_preview_close exported")
 assert_eq(type(sm.web_preview_stop), "function", "sm.web_preview_stop exported")
 assert_eq(type(sm.open_vscode), "function", "sm.open_vscode exported")
 local ok_unsaved = web.open_in_vscode(bufnr)
 assert_eq(ok_unsaved, false, "open_in_vscode safely declines unsaved unnamed buffer")
+
+-- [Test 3.5] In-Neovim terminal browser detection, command building & split lifecycle
+print("\n[Test 3.5] In-Neovim terminal browser (Carbonyl) split lifecycle")
+local detected_bin = web.detect_terminal_browser()
+assert_true(detected_bin ~= nil and detected_bin:find("carbonyl", 1, true) ~= nil, "Detects installed carbonyl binary: " .. tostring(detected_bin))
+local built_cmd = web.build_terminal_browser_cmd("http://127.0.0.1:9999/", {
+  terminal_browser_args = { "--fps=30" },
+})
+assert_true(built_cmd ~= nil and #built_cmd == 3, "Builds command with extra args + URL")
+assert_eq(built_cmd[2], "--fps=30", "Includes custom terminal_browser_args")
+assert_eq(built_cmd[3], "http://127.0.0.1:9999/", "Appends preview URL as final argument")
+
+local orig_win = vim.api.nvim_get_current_win()
+local p2, u2 = web.start(bufnr, {
+  in_nvim = true,
+  split = "vsplit",
+  terminal_browser = "sh",
+  terminal_browser_args = { "-c", "sleep 2; true" },
+})
+assert_true(p2 ~= nil and u2 ~= nil, "Started server with in-Neovim terminal split")
+assert_eq(web.is_terminal_open(), true, "In-Neovim terminal browser split is open")
+assert_eq(vim.api.nvim_get_current_win(), orig_win, "Focus stays in source markdown editor window")
+local wins_after_open = #vim.api.nvim_tabpage_list_wins(0)
+-- Calling start again should reuse existing split rather than opening another window
+web.start(bufnr, {
+  in_nvim = true,
+  split = "vsplit",
+  terminal_browser = "sh",
+  terminal_browser_args = { "-c", "sleep 2; true" },
+})
+assert_eq(#vim.api.nvim_tabpage_list_wins(0), wins_after_open, "Reuses existing terminal browser split")
+web.stop(true)
+assert_eq(web.is_terminal_open(), false, "web.stop() closes in-Neovim terminal browser split")
+assert_eq(web.is_running(), false, "web.stop() stops HTTP server")
+
+-- [Test 3.6] Configurable preview modes via setup() & runtime switching
+print("\n[Test 3.6] Configurable preview modes via setup() (full browser vs built-in split)")
+local preview_pane = require("super-markdown.preview_pane")
+sm.setup({
+  web_preview = { open_in = "builtin" },
+  preview_pane = { mode = "builtin" },
+})
+vim.api.nvim_set_current_buf(bufnr)
+web.start(bufnr, { open_browser = true })
+assert_eq(preview_pane.is_open(), true, "web_preview.open_in='builtin' opens built-in Neovim split preview")
+preview_pane.close()
+assert_eq(preview_pane.is_open(), false, "Built-in Neovim split preview closed cleanly")
+
+assert_eq(web.set_open_in("nvim"), "nvim", "set_open_in('nvim') sets in-Neovim Carbonyl mode")
+assert_eq(web.set_open_in("external"), "external", "set_open_in('external') sets external browser mode")
+assert_eq(web.set_open_in("builtin"), "builtin", "set_open_in('builtin') sets built-in split preview mode")
+assert_eq(web.set_open_in("cycle"), "external", "set_open_in('cycle') cycles builtin -> external")
+sm.setup({})
 
 -- [Test 4] WezTerm (Windows & WSL), Kitty & Ghostty terminal graphics detection
 print("\n[Test 4] WezTerm (Windows & WSL) / Kitty / Ghostty image preview detection")
