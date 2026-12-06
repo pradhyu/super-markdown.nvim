@@ -13,6 +13,7 @@ M.defaults = {
     concealcursor = "nc", -- "nc" keeps rendered UI clean while navigating in normal mode, and reveals raw markdown in insert/visual mode
     headings = {
       enabled = true,
+      style = "editorial", -- "editorial" (distinct H1 framed banner, H2 double-rule, H3 accented rule, H4 bold-italic, H5/H6 subtle) or "minimal"
       spacing = { above = 1, below = 0 }, -- vertical breathing room above major headings (H1/H2)
       spec_badges = true, -- render live task rollup, blocker, question, and @impl/@test badges on headings
       folder_icon = false, -- fold column already shows +/- in gutter; folded sections show 󰉋 in foldtext

@@ -67,21 +67,29 @@ function M.setup()
   local h5_fg = const_fg
   local h6_fg = spec_fg
 
-  -- Headings
+  -- Headings: distinct typographic weight (bold, bold-italic, italic) + tinted banners & borders
   set_hl("SuperMarkdownH1", { fg = h1_fg, bold = true })
   set_hl("SuperMarkdownH2", { fg = h2_fg, bold = true })
   set_hl("SuperMarkdownH3", { fg = h3_fg, bold = true })
-  set_hl("SuperMarkdownH4", { fg = h4_fg, bold = true })
-  set_hl("SuperMarkdownH5", { fg = h5_fg, bold = true })
-  set_hl("SuperMarkdownH6", { fg = h6_fg, bold = true })
+  set_hl("SuperMarkdownH4", { fg = h4_fg, bold = true, italic = true })
+  set_hl("SuperMarkdownH5", { fg = h5_fg, italic = true })
+  set_hl("SuperMarkdownH6", { fg = comment_fg, italic = true })
 
-  -- Heading Background Banners (soft background from theme cursorline)
-  set_hl("SuperMarkdownH1Bg", { fg = h1_fg, bg = cursorline_bg, bold = true })
-  set_hl("SuperMarkdownH2Bg", { fg = h2_fg, bg = cursorline_bg, bold = true })
-  set_hl("SuperMarkdownH3Bg", { fg = h3_fg, bold = true })
-  set_hl("SuperMarkdownH4Bg", { fg = h4_fg, bold = true })
-  set_hl("SuperMarkdownH5Bg", { fg = h5_fg, bold = true })
-  set_hl("SuperMarkdownH6Bg", { fg = h6_fg, bold = true })
+  -- Heading Background Banners (progressive tint intensity so H1 > H2 > H3 > body prose)
+  local h1_bg = blend_hex(h1_fg, normal_bg, is_dark and 0.22 or 0.16)
+  local h2_bg = blend_hex(h2_fg, normal_bg, is_dark and 0.15 or 0.11)
+  local h3_bg = blend_hex(h3_fg, normal_bg, is_dark and 0.09 or 0.07)
+  set_hl("SuperMarkdownH1Bg", { fg = h1_fg, bg = h1_bg, bold = true })
+  set_hl("SuperMarkdownH2Bg", { fg = h2_fg, bg = h2_bg, bold = true })
+  set_hl("SuperMarkdownH3Bg", { fg = h3_fg, bg = h3_bg, bold = true })
+  set_hl("SuperMarkdownH4Bg", { fg = h4_fg, bold = true, italic = true })
+  set_hl("SuperMarkdownH5Bg", { fg = h5_fg, italic = true })
+  set_hl("SuperMarkdownH6Bg", { fg = comment_fg, italic = true })
+
+  -- Heading Structural Borders / Rules (for editorial typographic hierarchy)
+  set_hl("SuperMarkdownH1Border", { fg = blend_hex(h1_fg, normal_bg, 0.65) })
+  set_hl("SuperMarkdownH2Border", { fg = blend_hex(h2_fg, normal_bg, 0.55) })
+  set_hl("SuperMarkdownH3Border", { fg = blend_hex(h3_fg, normal_bg, 0.45) })
 
   -- Checkboxes
   set_hl("SuperMarkdownCheckboxUnchecked", { fg = comment_fg })
