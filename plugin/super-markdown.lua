@@ -22,6 +22,25 @@ local subcommands = {
   web_mode = function(args) require("super-markdown").web_preview_mode(args and args[2]) end,
   vellum = function() require("super-markdown").web_preview_side() end,
   web_stop = function() require("super-markdown").web_preview_stop() end,
+  web_close = function() require("super-markdown").web_preview_stop() end,
+  web_kill = function() require("super-markdown").web_preview_stop() end,
+  browser_kill = function() require("super-markdown").web_preview_stop() end,
+  browse = function(args)
+    local url = args and args[2] and table.concat(args, " ", 2) or nil
+    if url and vim.trim(url) ~= "" then
+      require("super-markdown").web_browse(url)
+    else
+      require("super-markdown").web_prompt_url()
+    end
+  end,
+  web_open = function(args)
+    local url = args and args[2] and table.concat(args, " ", 2) or nil
+    if url and vim.trim(url) ~= "" then
+      require("super-markdown").web_browse(url)
+    else
+      require("super-markdown").web_prompt_url()
+    end
+  end,
   browser = function() require("super-markdown").web_preview() end,
   browser_external = function() require("super-markdown").web_preview_external() end,
   vscode = function() require("super-markdown").open_vscode() end,

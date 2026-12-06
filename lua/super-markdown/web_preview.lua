@@ -15,7 +15,91 @@ local active_total_lines = 1
 local term_win = nil
 local term_buf = nil
 local term_job_id = nil
+local current_url = nil
+local last_term_opts = nil
 local AUGROUP = vim.api.nvim_create_augroup("SuperMarkdownWebPreview", { clear = true })
+
+--- Percent-encode a search query string
+local function url_encode(str)
+  return (tostring(str):gsub("([^%w%-_%.~])", function(c)
+    return string.format("%%%02X", string.byte(c))
+  end))
+end
+
+--- Normalize user-entered URL or search query into a navigable HTTP(S) URL
+--- @param raw string
+--- @return string|nil
+function M.normalize_url(raw)
+  local s = vim.trim(tostring(raw or ""))
+  if s == "" then
+    return nil
+  end
+  if s:match("^%a[%w%+%-%.]*://") then
+    return s
+  end
+  if s:match("^localhost") or s:match("^127%.0%.0%.1") or s:match("^%d+%.%d+%.%d+%.%d+") then
+    return "http://" .. s
+  end
+  if not s:find("%s") and s:find("%.") then
+    return "https://" .. s
+  end
+  return "https://duckduckgo.com/?q=" .. url_encode(s)
+end
+
+local function update_terminal_winbar()
+  if not M.is_terminal_open() then
+    return
+  end
+  local display_url = current_url or M.get_url() or ""
+  if #display_url > 48 then
+    display_url = display_url:sub(1, 45) .. "..."
+  end
+  -- Escape '%' for Neovim statusline/winbar formatting
+  display_url = display_url:gsub("%%", "%%%%")
+  local mode_btn = M.is_only_mode() and " ◫ Split " or " ⤢ Only "
+  local wb = table.concat({
+    "%#Title# ",
+    "%@v:lua.SuperMarkdownWebWinbarUrl@󰖟 ",
+    display_url ~= "" and display_url or "Enter URL...",
+    " ✎%X",
+    "%=",
+    "%#TabLine#",
+    "%@v:lua.SuperMarkdownWebWinbarHome@ ⌂ Preview %X",
+    " ",
+    "%@v:lua.SuperMarkdownWebWinbarToggleOnly@",
+    mode_btn,
+    "%X",
+    " ",
+    "%#DiagnosticError#",
+    "%@v:lua.SuperMarkdownWebWinbarClose@ ✕ Close %X",
+    "%#Normal# ",
+  })
+  pcall(vim.api.nvim_set_option_value, "winbar", wb, { win = term_win })
+end
+
+_G.SuperMarkdownWebWinbarUrl = function()
+  vim.schedule(function()
+    M.prompt_url()
+  end)
+end
+
+_G.SuperMarkdownWebWinbarHome = function()
+  vim.schedule(function()
+    M.open_preview_home()
+  end)
+end
+
+_G.SuperMarkdownWebWinbarToggleOnly = function()
+  vim.schedule(function()
+    M.toggle_only()
+  end)
+end
+
+_G.SuperMarkdownWebWinbarClose = function()
+  vim.schedule(function()
+    M.stop()
+  end)
+end
 
 --- Detect WSL environment
 local function is_wsl()
@@ -229,6 +313,7 @@ function M.close_terminal()
       end
     end
     if normal_wins <= 1 then
+      pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
       if active_buf and vim.api.nvim_buf_is_valid(active_buf) then
         pcall(vim.api.nvim_win_set_buf, win, active_buf)
       else
@@ -281,12 +366,117 @@ function M.toggle_only(bufnr)
     if term_win and vim.api.nvim_win_is_valid(term_win) then
       pcall(vim.api.nvim_win_set_width, term_win, target_w)
     end
+    update_terminal_winbar()
     vim.notify("SuperMarkdown: Restored Editor Split (Side-by-Side Browser)", vim.log.levels.INFO)
   else
     -- Hide all other splits so only the browser fills Neovim
     pcall(vim.api.nvim_set_current_win, term_win)
     pcall(vim.cmd, "silent! only")
+    update_terminal_winbar()
     vim.notify("SuperMarkdown: Browser-Only Mode (press 'e' or 'o' to restore editor, 'q' to close)", vim.log.levels.INFO)
+  end
+end
+
+--- Attach keymaps & cleanup autocmd to an in-Neovim browser terminal buffer
+function M._attach_terminal_keymaps(buf)
+  vim.keymap.set("n", "q", function()
+    M.stop()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Kill/Close SuperMarkdown Browser Preview" })
+
+  vim.keymap.set("t", "<C-q>", function()
+    vim.cmd("stopinsert")
+    M.stop()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Kill/Close SuperMarkdown Browser Preview (Terminal Mode)" })
+
+  vim.keymap.set("n", "g", function()
+    M.prompt_url()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Open Address Bar (Navigate to URL)" })
+
+  vim.keymap.set("n", "<C-l>", function()
+    M.prompt_url()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Open Address Bar (Navigate to URL)" })
+
+  vim.keymap.set("t", "<C-l>", function()
+    vim.cmd("stopinsert")
+    M.prompt_url()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Open Address Bar (Navigate to URL)" })
+
+  vim.keymap.set("n", "H", function()
+    M.open_preview_home()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Return to Live Markdown Preview" })
+
+  local km = (config.options and config.options.keymaps) or {}
+  if km.web_preview_close and km.web_preview_close ~= "" then
+    vim.keymap.set("n", km.web_preview_close, function()
+      M.stop()
+    end, { buffer = buf, nowait = true, silent = true, desc = "Kill/Close SuperMarkdown Browser Preview" })
+  end
+
+  vim.keymap.set("n", "e", function()
+    M.toggle_only()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
+
+  vim.keymap.set("n", "o", function()
+    M.toggle_only()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = AUGROUP,
+    buffer = buf,
+    once = true,
+    callback = function()
+      if term_buf == buf then
+        local j = term_job_id
+        term_job_id = nil
+        term_win = nil
+        term_buf = nil
+        if j and j > 0 then
+          pcall(vim.fn.jobstop, j)
+        end
+      end
+    end,
+  })
+end
+
+--- Navigate the in-Neovim browser to any URL or search query (opens browser if not running)
+--- @param raw_url string
+--- @param opts? table
+--- @return boolean ok
+function M.navigate(raw_url, opts)
+  local url = M.normalize_url(raw_url)
+  if not url then
+    return false
+  end
+  local merged = vim.tbl_extend("force", last_term_opts or {}, opts or {}, { reload = true, focus = true })
+  if M.open_in_terminal(url, merged) then
+    return true
+  end
+  vim.notify(
+    "SuperMarkdown: 'carbonyl' not found for in-Neovim browser (install with 'npm i -g carbonyl'). Opening in external browser.",
+    vim.log.levels.WARN
+  )
+  return M.open_url(url)
+end
+
+--- Open an interactive Neovim address bar prompt to navigate the in-Neovim browser to any URL
+function M.prompt_url()
+  vim.ui.input({
+    prompt = "🌐 URL or Search: ",
+    default = current_url or M.get_url() or "https://",
+  }, function(input)
+    if input and vim.trim(input) ~= "" then
+      M.navigate(input)
+    end
+  end)
+end
+
+--- Return the in-Neovim browser to the live Markdown preview URL
+function M.open_preview_home()
+  local url = M.get_url()
+  if url then
+    M.navigate(url)
+  else
+    M.start_nvim(active_buf)
   end
 end
 
@@ -304,11 +494,66 @@ function M.open_in_terminal(url, opts)
   local web_cfg = (config.options and config.options.web_preview) or {}
   local split_mode = opts.only and "only" or (opts.split or web_cfg.split or "vsplit")
 
-  -- Reuse existing terminal browser split if already running (the page live-polls /api/state)
+  -- Reuse existing terminal browser split if already running
   if M.is_terminal_open() then
+    if opts.reload and url and url ~= "" then
+      -- Navigate in-place inside the existing terminal window by swapping to a fresh buffer
+      local win = term_win
+      local old_job = term_job_id
+      local old_buf = term_buf
+      local prev_win = vim.api.nvim_get_current_win()
+      local new_buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[new_buf].bufhidden = "wipe"
+      vim.bo[new_buf].swapfile = false
+
+      term_buf = new_buf
+      term_job_id = nil
+      current_url = url
+      last_term_opts = vim.tbl_extend("force", last_term_opts or {}, opts, { reload = nil })
+
+      pcall(vim.api.nvim_set_current_win, win)
+      vim.api.nvim_win_set_buf(win, new_buf)
+
+      if old_job and old_job > 0 then
+        pcall(vim.fn.jobstop, old_job)
+      end
+      if old_buf and vim.api.nvim_buf_is_valid(old_buf) then
+        pcall(vim.api.nvim_buf_delete, old_buf, { force = true })
+      end
+
+      local term_opts = {
+        on_exit = function()
+          vim.schedule(function()
+            if term_buf == new_buf then
+              M.close_terminal()
+            end
+          end)
+        end,
+      }
+      local ok_term, job_id
+      if vim.fn.has("nvim-0.11") == 1 then
+        term_opts.term = true
+        ok_term, job_id = pcall(vim.fn.jobstart, cmd, term_opts)
+      else
+        ok_term, job_id = pcall(vim.fn.termopen, cmd, term_opts)
+      end
+      if not ok_term or not job_id or job_id <= 0 then
+        M.close_terminal()
+        return false
+      end
+      term_job_id = job_id
+      M._attach_terminal_keymaps(new_buf)
+      update_terminal_winbar()
+      if not opts.focus and prev_win and prev_win ~= win and vim.api.nvim_win_is_valid(prev_win) then
+        pcall(vim.api.nvim_set_current_win, prev_win)
+      end
+      return true
+    end
+
     if split_mode == "only" and not M.is_only_mode() then
       pcall(vim.api.nvim_set_current_win, term_win)
       pcall(vim.cmd, "silent! only")
+      update_terminal_winbar()
     elseif opts.focus or split_mode == "only" then
       pcall(vim.api.nvim_set_current_win, term_win)
     end
@@ -399,35 +644,11 @@ function M.open_in_terminal(url, opts)
   end
 
   term_job_id = job_id
+  current_url = url
+  last_term_opts = vim.tbl_extend("force", {}, opts, { reload = nil })
 
-  vim.keymap.set("n", "q", function()
-    M.close_terminal()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Close SuperMarkdown Browser Preview" })
-
-  vim.keymap.set("n", "e", function()
-    M.toggle_only()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
-
-  vim.keymap.set("n", "o", function()
-    M.toggle_only()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
-
-  vim.api.nvim_create_autocmd("BufWipeout", {
-    group = AUGROUP,
-    buffer = buf,
-    once = true,
-    callback = function()
-      if term_buf == buf then
-        local j = term_job_id
-        term_job_id = nil
-        term_win = nil
-        term_buf = nil
-        if j and j > 0 then
-          pcall(vim.fn.jobstop, j)
-        end
-      end
-    end,
-  })
+  M._attach_terminal_keymaps(buf)
+  update_terminal_winbar()
 
   if split_mode ~= "only" and not opts.focus and source_win and vim.api.nvim_win_is_valid(source_win) then
     pcall(vim.api.nvim_set_current_win, source_win)
@@ -645,6 +866,36 @@ function M._build_html()
       font-size: 12px;
     }
     button:hover { border-color: var(--accent); color: var(--accent); }
+    #addr-form {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      max-width: 420px;
+      min-width: 140px;
+    }
+    #addr-bar {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    #addr-bar:focus { border-color: var(--accent); }
+    #btn-close {
+      border-color: var(--red);
+      color: var(--red);
+      font-weight: 600;
+    }
+    #btn-close:hover {
+      background: var(--del-bg);
+      border-color: var(--red);
+      color: var(--red);
+    }
     body.serif {
       font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, Cambria, "Times New Roman", serif;
       font-size: 17px;
@@ -677,7 +928,16 @@ function M._build_html()
     }
     #toc-sidebar a:hover { background: var(--bg); color: var(--accent); }
     button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    main { flex: 1; max-width: 880px; margin: 0 auto; padding: 28px 32px 80px; min-width: 0; }
+    main { flex: 1; max-width: 1120px; margin: 0 auto; padding: 28px 32px 80px; min-width: 0; transition: max-width 0.15s ease; }
+    body.wide main { max-width: 96vw; }
+    article img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 8px;
+      display: block;
+      margin: 16px auto;
+      cursor: zoom-in;
+    }
     h1, h2, h3, h4 { color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 1.6em; }
     h3, h4 { border-bottom: none; }
     a { color: var(--accent); }
@@ -703,14 +963,41 @@ function M._build_html()
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 18px;
+      padding: 42px 20px 20px;
       margin: 18px 0;
       overflow: auto;
       text-align: center;
       cursor: zoom-in;
     }
     .mermaid-wrap:hover { border-color: var(--accent); }
-    .mermaid-wrap svg { max-width: 100%; height: auto; }
+    .mermaid-wrap svg { display: block; margin: 0 auto; max-width: none; height: auto; }
+    .mermaid-toolbar {
+      position: sticky;
+      left: 0;
+      top: 0;
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 6px;
+      margin: -32px 0 10px;
+      z-index: 5;
+      pointer-events: none;
+    }
+    .mermaid-toolbar > * { pointer-events: auto; }
+    .mermaid-toolbar .zoom-pill {
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 40px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .mermaid-toolbar button {
+      padding: 2px 8px;
+      font-size: 11px;
+      background: var(--bg);
+      opacity: 0.9;
+    }
+    .mermaid-toolbar button:hover { opacity: 1; }
     #diff-panel {
       display: none;
       margin-bottom: 24px;
@@ -729,36 +1016,79 @@ function M._build_html()
       position: fixed;
       inset: 0;
       z-index: 50;
-      background: rgba(0, 0, 0, 0.85);
+      background: rgba(0, 0, 0, 0.88);
       align-items: center;
       justify-content: center;
-      padding: 24px;
+      padding: 16px;
     }
     #modal.open { display: flex; }
+    #modal-toolbar {
+      position: fixed;
+      top: 18px;
+      right: 24px;
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+    }
+    #modal-zoom-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg);
+      min-width: 48px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
     #modal-inner {
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 20px;
-      max-width: 96vw;
-      max-height: 92vh;
+      width: 96vw;
+      height: 92vh;
       overflow: auto;
       position: relative;
+      display: flex;
+      cursor: grab;
     }
-    #modal-inner svg { min-width: 60vw; height: auto; }
-    #modal-close { position: fixed; top: 18px; right: 24px; z-index: 60; font-size: 14px; padding: 6px 14px; }
+    #modal-inner.dragging { cursor: grabbing; user-select: none; }
+    #modal-stage {
+      margin: auto;
+      padding: 32px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #modal-stage svg, #modal-stage img {
+      display: block;
+      max-width: none !important;
+      max-height: none !important;
+      min-width: 0 !important;
+    }
+    #modal-close { font-size: 13px; padding: 4px 12px; }
   </style>
 </head>
 <body>
   <header>
     <div class="title"><span class="dot"></span><span id="filename">SuperMarkdown</span></div>
+    <form id="addr-form" onsubmit="navigateAddressBar(event)">
+      <input id="addr-bar" type="text" placeholder="Enter URL or search (e.g. github.com)..." aria-label="Address bar" />
+      <button type="submit" title="Go to URL">Go</button>
+    </form>
     <div class="controls">
       <span id="diff-badges"></span>
       <button id="btn-toc" onclick="toggleToc()">TOC</button>
       <button id="btn-sync" class="active" onclick="toggleSync()">Sync</button>
       <button id="btn-serif" onclick="toggleSerif()">Aa</button>
+      <button id="btn-wide" onclick="toggleWide()" title="Toggle full-width layout">Wide</button>
       <button id="btn-diff" onclick="toggleDiff()">Git Diff</button>
       <button id="btn-theme" onclick="toggleTheme()">Theme</button>
+      <button id="btn-close" onclick="closePreview()" title="Close browser preview">✕ Close</button>
     </div>
   </header>
   <div class="layout">
@@ -769,13 +1099,15 @@ function M._build_html()
     </main>
   </div>
   <div id="modal" onclick="if (event.target === this) closeModal()">
-    <div style="position:fixed;top:18px;right:24px;z-index:60;display:flex;gap:8px;">
-      <button onclick="zoomModal(0.25)">+</button>
-      <button onclick="zoomModal(-0.25)">-</button>
-      <button onclick="resetModalZoom()">100%</button>
-      <button id="modal-close" style="position:static;" onclick="closeModal()">Close (Esc)</button>
+    <div id="modal-toolbar">
+      <button onclick="zoomModal(1 / 1.25)" title="Zoom out (-)">−</button>
+      <span id="modal-zoom-label">100%</span>
+      <button onclick="zoomModal(1.25)" title="Zoom in (+)">+</button>
+      <button onclick="fitModalZoom()" title="Fit to screen (f)">Fit</button>
+      <button onclick="resetModalZoom()" title="Native 100% (0)">100%</button>
+      <button id="modal-close" onclick="closeModal()">Close (Esc)</button>
     </div>
-    <div id="modal-inner"></div>
+    <div id="modal-inner"><div id="modal-stage"></div></div>
   </div>
   <script>
     let lastKey = "";
@@ -804,29 +1136,195 @@ function M._build_html()
       document.body.classList.toggle("serif");
       document.getElementById("btn-serif").classList.toggle("active", document.body.classList.contains("serif"));
     }
-    function applyModalZoom() {
-      const svg = document.querySelector("#modal-inner svg");
-      if (!svg) return;
+    function toggleWide() {
+      document.body.classList.toggle("wide");
+      document.getElementById("btn-wide").classList.toggle("active", document.body.classList.contains("wide"));
+    }
+    function navigateAddressBar(e) {
+      if (e) e.preventDefault();
+      const input = document.getElementById("addr-bar");
+      if (!input) return;
+      const raw = input.value.trim();
+      if (!raw) return;
+      let target = raw;
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)) {
+        if (/^(localhost|127\.0\.0\.1|\d+\.\d+\.\d+\.\d+)/.test(raw)) {
+          target = "http://" + raw;
+        } else if (!/\s/.test(raw) && raw.includes(".")) {
+          target = "https://" + raw;
+        } else {
+          target = "https://duckduckgo.com/?q=" + encodeURIComponent(raw);
+        }
+      }
+      window.location.href = target;
+    }
+    async function closePreview() {
+      try {
+        await fetch("/api/close", { method: "POST", cache: "no-store" });
+      } catch (_) {}
+      try { window.close(); } catch (_) {}
+    }
+
+    function getIntrinsicSize(el) {
+      if (!el) return { w: 800, h: 450 };
+      if (el.dataset.baseWidth && el.dataset.baseHeight) {
+        return { w: parseFloat(el.dataset.baseWidth), h: parseFloat(el.dataset.baseHeight) };
+      }
+      if (el.tagName && el.tagName.toLowerCase() === "svg") {
+        let w = 0, h = 0;
+        const vb = el.getAttribute("viewBox");
+        if (vb) {
+          const parts = vb.trim().split(/[\s,]+/).map(Number);
+          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+            w = parts[2];
+            h = parts[3];
+          }
+        }
+        if (!(w > 0 && h > 0)) {
+          try {
+            const box = el.getBBox();
+            if (box && box.width > 0 && box.height > 0) {
+              w = box.width;
+              h = box.height;
+              if (!vb) el.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+            }
+          } catch (_) {}
+        }
+        if (!(w > 0 && h > 0)) {
+          const rect = el.getBoundingClientRect();
+          w = rect.width || 800;
+          h = rect.height || 450;
+        }
+        el.dataset.baseWidth = String(w);
+        el.dataset.baseHeight = String(h);
+        return { w, h };
+      }
+      const w = el.naturalWidth || el.getBoundingClientRect().width || 800;
+      const h = el.naturalHeight || el.getBoundingClientRect().height || 450;
+      el.dataset.baseWidth = String(w);
+      el.dataset.baseHeight = String(h);
+      return { w, h };
+    }
+
+    function prepareSvg(svg) {
+      if (!svg) return { w: 800, h: 450 };
+      const size = getIntrinsicSize(svg);
+      svg.removeAttribute("width");
+      svg.removeAttribute("height");
+      svg.style.maxWidth = "none";
+      svg.style.minWidth = "0";
+      svg.style.maxHeight = "none";
       svg.style.transform = "";
-      if (modalZoom === 1.0) {
-        svg.style.width = "";
-        svg.style.maxWidth = "";
-      } else {
-        const baseW = parseFloat(svg.dataset.baseWidth || svg.getBoundingClientRect().width || 800);
-        if (!svg.dataset.baseWidth) svg.dataset.baseWidth = String(baseW);
-        svg.style.maxWidth = "none";
-        svg.style.width = `${Math.round(baseW * modalZoom)}px`;
-        svg.style.height = "auto";
+      return size;
+    }
+
+    function applyElementZoom(el, zoom) {
+      const { w, h } = getIntrinsicSize(el);
+      el.style.maxWidth = "none";
+      el.style.maxHeight = "none";
+      el.style.width = `${Math.max(40, Math.round(w * zoom))}px`;
+      el.style.height = `${Math.max(40, Math.round(h * zoom))}px`;
+    }
+
+    function computeFitZoom(baseW, baseH, availW, availH, maxAutoZoom) {
+      const zw = availW / Math.max(1, baseW);
+      const zh = availH / Math.max(1, baseH);
+      return Math.max(0.25, Math.min(maxAutoZoom || 4.0, Math.min(zw, zh)));
+    }
+
+    function getModalTarget() {
+      return document.querySelector("#modal-stage svg, #modal-stage img");
+    }
+
+    function applyModalZoom(preserveCenter) {
+      const el = getModalTarget();
+      const inner = document.getElementById("modal-inner");
+      if (!el || !inner) return;
+      let cxRatio = 0.5, cyRatio = 0.5;
+      if (preserveCenter && inner.scrollWidth > 0 && inner.scrollHeight > 0) {
+        cxRatio = (inner.scrollLeft + inner.clientWidth / 2) / inner.scrollWidth;
+        cyRatio = (inner.scrollTop + inner.clientHeight / 2) / inner.scrollHeight;
+      }
+      applyElementZoom(el, modalZoom);
+      const lbl = document.getElementById("modal-zoom-label");
+      if (lbl) lbl.textContent = `${Math.round(modalZoom * 100)}%`;
+      if (preserveCenter) {
+        inner.scrollLeft = Math.max(0, cxRatio * inner.scrollWidth - inner.clientWidth / 2);
+        inner.scrollTop = Math.max(0, cyRatio * inner.scrollHeight - inner.clientHeight / 2);
       }
     }
-    function zoomModal(delta) {
-      modalZoom = Math.max(0.5, Math.min(6.0, Math.round((modalZoom + delta) * 100) / 100));
-      applyModalZoom();
+
+    function zoomModal(factor) {
+      modalZoom = Math.max(0.25, Math.min(10.0, modalZoom * factor));
+      applyModalZoom(true);
     }
+
+    function fitModalZoom() {
+      const el = getModalTarget();
+      const inner = document.getElementById("modal-inner");
+      if (!el || !inner) return;
+      const { w, h } = getIntrinsicSize(el);
+      const availW = Math.max(200, inner.clientWidth - 64);
+      const availH = Math.max(200, inner.clientHeight - 64);
+      modalZoom = computeFitZoom(w, h, availW, availH, 3.5);
+      applyModalZoom(false);
+    }
+
     function resetModalZoom() {
       modalZoom = 1.0;
-      applyModalZoom();
+      applyModalZoom(true);
     }
+
+    function openModalWithElement(sourceEl) {
+      const modal = document.getElementById("modal");
+      const stage = document.getElementById("modal-stage");
+      if (!sourceEl || !modal || !stage) return;
+      stage.innerHTML = "";
+      const clone = sourceEl.cloneNode(true);
+      if (clone.tagName && clone.tagName.toLowerCase() === "svg") {
+        clone.removeAttribute("id");
+        prepareSvg(clone);
+      } else {
+        clone.style.margin = "0";
+        clone.style.cursor = "inherit";
+        getIntrinsicSize(clone);
+      }
+      stage.appendChild(clone);
+      modal.classList.add("open");
+      fitModalZoom();
+    }
+
+    // Drag-to-pan & Ctrl/Cmd+Wheel zoom inside modal
+    (function setupModalInteractions() {
+      const inner = document.getElementById("modal-inner");
+      if (!inner) return;
+      let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
+      inner.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        startLeft = inner.scrollLeft;
+        startTop = inner.scrollTop;
+        inner.classList.add("dragging");
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        inner.scrollLeft = startLeft - (e.clientX - startX);
+        inner.scrollTop = startTop - (e.clientY - startY);
+      });
+      window.addEventListener("mouseup", () => {
+        if (!dragging) return;
+        dragging = false;
+        inner.classList.remove("dragging");
+      });
+      inner.addEventListener("wheel", (e) => {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          zoomModal(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+        }
+      }, { passive: false });
+    })();
 
     function applyTheme(t) {
       document.body.classList.toggle("light", t === "light");
@@ -847,7 +1345,15 @@ function M._build_html()
     function closeModal() {
       document.getElementById("modal").classList.remove("open");
     }
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+    document.addEventListener("keydown", (e) => {
+      const modal = document.getElementById("modal");
+      if (!modal || !modal.classList.contains("open")) return;
+      if (e.key === "Escape") closeModal();
+      else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomModal(1.25); }
+      else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomModal(1 / 1.25); }
+      else if (e.key === "0") { e.preventDefault(); resetModalZoom(); }
+      else if (e.key === "f" || e.key === "F") { e.preventDefault(); fitModalZoom(); }
+    });
 
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -908,7 +1414,13 @@ function M._build_html()
         return `<a href="#${id}" style="padding-left:${(lvl - 1) * 12 + 8}px">${escapeHtml(h.textContent)}</a>`;
       }).join("");
 
-      // Render Mermaid SVGs & enable click-to-zoom modal (uses .sm-mermaid so mermaid's auto-loader never double-renders)
+      // Enable click-to-zoom on regular markdown images
+      el.querySelectorAll("img").forEach((img) => {
+        img.title = "Click to zoom";
+        img.onclick = () => openModalWithElement(img);
+      });
+
+      // Render Mermaid SVGs with crisp inline zoom controls & click-to-zoom modal
       if (window.mermaid) {
         const nodes = el.querySelectorAll(".sm-mermaid");
         for (const node of nodes) {
@@ -918,11 +1430,56 @@ function M._build_html()
             const { svg } = await mermaid.render("svg-" + (++diagramIdx), code);
             if (myToken !== renderToken) return;
             node.innerHTML = svg;
-            node.parentElement.onclick = () => {
-              modalZoom = 1.0;
-              document.getElementById("modal-inner").innerHTML = svg;
-              document.getElementById("modal").classList.add("open");
+            const wrap = node.parentElement;
+            const svgEl = node.querySelector("svg");
+            if (!svgEl || !wrap) continue;
+
+            const { w: baseW, h: baseH } = prepareSvg(svgEl);
+            const availW = Math.max(360, wrap.clientWidth - 40);
+            const maxInlineH = Math.max(540, Math.round(window.innerHeight * 0.72));
+            // Default inline zoom: fill available width cleanly (and scale up small diagrams so text is readable)
+            let inlineZoom = computeFitZoom(baseW, baseH, availW, maxInlineH, 1.8);
+            if (baseW >= availW) {
+              inlineZoom = Math.max(0.75, availW / baseW);
+            }
+
+            const toolbar = document.createElement("div");
+            toolbar.className = "mermaid-toolbar";
+            const btnOut = document.createElement("button");
+            btnOut.textContent = "−";
+            btnOut.title = "Zoom out";
+            const lbl = document.createElement("span");
+            lbl.className = "zoom-pill";
+            const btnIn = document.createElement("button");
+            btnIn.textContent = "+";
+            btnIn.title = "Zoom in";
+            const btnFit = document.createElement("button");
+            btnFit.textContent = "Fit";
+            btnFit.title = "Fit to container";
+            const btnExpand = document.createElement("button");
+            btnExpand.textContent = "⤢ Expand";
+            btnExpand.title = "Open full-screen zoom & pan viewer";
+
+            const setInlineZoom = (z) => {
+              inlineZoom = Math.max(0.25, Math.min(8.0, z));
+              applyElementZoom(svgEl, inlineZoom);
+              lbl.textContent = `${Math.round(inlineZoom * 100)}%`;
             };
+
+            btnOut.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom / 1.25); };
+            btnIn.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom * 1.25); };
+            btnFit.onclick = (e) => {
+              e.stopPropagation();
+              const cw = Math.max(360, wrap.clientWidth - 40);
+              setInlineZoom(computeFitZoom(baseW, baseH, cw, maxInlineH, 1.8));
+            };
+            btnExpand.onclick = (e) => { e.stopPropagation(); openModalWithElement(svgEl); };
+            toolbar.onclick = (e) => e.stopPropagation();
+            toolbar.append(btnOut, lbl, btnIn, btnFit, btnExpand);
+            wrap.insertBefore(toolbar, node);
+
+            setInlineZoom(inlineZoom);
+            wrap.onclick = () => openModalWithElement(svgEl);
           } catch (err) {
             if (myToken !== renderToken) return;
             node.innerHTML = `<pre style="color:var(--red);text-align:left;">Mermaid render error: ${escapeHtml(err.message || err)}</pre>`;
@@ -1121,6 +1678,11 @@ function M.start(bufnr, opts)
           local resp
           if path == "/api/state" then
             resp = http_response("200 OK", "application/json", get_state_payload())
+          elseif path == "/api/close" then
+            resp = http_response("200 OK", "application/json", '{"closed":true}')
+            vim.schedule(function()
+              M.stop()
+            end)
           elseif path == "/" or path == "/index.html" then
             resp = http_response("200 OK", "text/html", M._build_html())
           else

@@ -175,6 +175,7 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.web_preview, M.web_preview, "Open Live Browser Preview (Mermaid.js + Diff)")
   bmap("n", km.web_preview_side, M.web_preview_side, "Open Vellum-Style Side-by-Side Browser Preview")
   bmap("n", km.web_preview_only, M.web_preview_only, "Open Browser-Only Preview Inside Neovim (Full Window)")
+  bmap("n", km.web_preview_close, M.web_preview_stop, "Kill/Close In-Neovim Browser Preview & Stop Server")
   bmap("n", km.open_vscode, M.open_vscode, "Open Current Markdown File in VS Code")
   bmap("n", km.toggle_editor, M.toggle_editor, "Toggle Edit Mode Split Visibility (Hide/Show Editor)")
   bmap("n", km.reader_mode, M.reader_mode, "Enter Reader Mode (Hide Editor + Open Preview & TOC Sidebar)")
@@ -344,6 +345,8 @@ M.web_preview_mode = web_preview.set_open_in
 M.web_preview_close = web_preview.close_terminal
 M.web_preview_stop = web_preview.stop
 M.web_preview_toggle = web_preview.toggle
+M.web_browse = web_preview.navigate
+M.web_prompt_url = web_preview.prompt_url
 M.open_vscode = web_preview.open_in_vscode
 M.preview_open = preview_pane.open
 M.preview_close = preview_pane.close

@@ -34,6 +34,10 @@ assert_true(html:find("mermaid.min.js", 1, true) ~= nil, "HTML includes Mermaid.
 assert_true(html:find("marked.min.js", 1, true) ~= nil, "HTML includes Marked.js")
 assert_true(html:find("/api/state", 1, true) ~= nil, "HTML polls /api/state for live reload")
 assert_true(html:find("diff-panel", 1, true) ~= nil, "HTML includes Git Diff panel")
+assert_true(html:find("prepareSvg", 1, true) ~= nil, "HTML normalizes Mermaid SVG viewBox dimensions for crisp vector zoom")
+assert_true(html:find("modal-stage", 1, true) ~= nil, "HTML includes full-viewport modal stage for zoom & pan")
+assert_true(html:find("mermaid-toolbar", 1, true) ~= nil, "HTML includes inline diagram zoom toolbar")
+assert_true(html:find("toggleWide", 1, true) ~= nil, "HTML includes Wide layout toggle")
 
 -- [Test 2] Start libuv HTTP server & verify / and /api/state responses via libuv TCP client
 print("\n[Test 2] Live HTTP server responses")

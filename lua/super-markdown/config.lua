@@ -321,6 +321,7 @@ M.defaults = {
     web_preview = "<leader>mW",
     web_preview_side = "<leader>mB",
     web_preview_only = "<leader>mO",
+    web_preview_close = "<leader>mQ",
     open_vscode = "<leader>mC",
     toggle_editor = "<leader>me",
     reader_mode = "<leader>mV",

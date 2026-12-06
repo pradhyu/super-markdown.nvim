@@ -37,6 +37,7 @@ local function build_sections(context)
   local k_web = km.web_preview or "<leader>mW"
   local k_web_side = km.web_preview_side or "<leader>mB"
   local k_web_only = km.web_preview_only or "<leader>mO"
+  local k_web_close = km.web_preview_close or "<leader>mQ"
   local k_editor = km.toggle_editor or "<leader>me"
   local k_auto = km.auto_refresh or "<leader>ma"
   local k_sticky = km.toggle_sticky or "<leader>mH"
@@ -112,6 +113,7 @@ local function build_sections(context)
       { k_web, "Open Live Browser Preview Inside Neovim (Carbonyl)" },
       { k_web_side, "Open Side-by-Side Browser Preview Inside Neovim" },
       { k_web_only, "Open Browser-Only Preview Inside Neovim (Full Window)" },
+      { k_web_close, "Kill/Close In-Neovim Browser Preview (or q / <C-q> inside browser)" },
       { k_focus .. " / " .. k_zen, "Toggle Focus Mode / Zen Mode" },
       { k_sticky, "Toggle Sticky Stacked Headers" },
       { k_checkbox, "Toggle Task Checkbox" },
