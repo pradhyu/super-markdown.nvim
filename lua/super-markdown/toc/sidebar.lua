@@ -917,13 +917,22 @@ function M.open(opts)
       end
     end)
 
-    -- Vim folding keybindings adhering to Neovim fold conventions
+    -- Vim folding keybindings adhering to Neovim fold conventions (Normal & Visual mode)
     set_keymap("za", function() M.toggle_header() end)
     set_keymap("<Space>", function() M.toggle_header() end)
     set_keymap("zc", function() M.collapse_header() end)
     set_keymap("-", function() M.collapse_header() end)
     set_keymap("zo", function() M.expand_header() end)
     set_keymap("+", function() M.expand_header() end)
+    local set_vkeymap = function(key, fn)
+      vim.keymap.set("x", key, fn, { buffer = sidebar_buf, nowait = true, silent = true })
+    end
+    set_vkeymap("zc", function() require("super-markdown.folds").fold_visual("collapse") end)
+    set_vkeymap("-", function() require("super-markdown.folds").fold_visual("collapse") end)
+    set_vkeymap("zo", function() require("super-markdown.folds").fold_visual("expand") end)
+    set_vkeymap("+", function() require("super-markdown.folds").fold_visual("expand") end)
+    set_vkeymap("za", function() require("super-markdown.folds").fold_visual("toggle") end)
+    set_vkeymap("<Space>", function() require("super-markdown.folds").fold_visual("toggle") end)
     set_keymap("zM", function() M.collapse_all() end)
     set_keymap("zR", function() M.expand_all() end)
     set_keymap("zm", function() M.fold_more() end)

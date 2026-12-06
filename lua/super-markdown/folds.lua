@@ -589,6 +589,103 @@ function M.toggle_header(target_lnum)
   end
 end
 
+--- Collapse, expand, or toggle all headings in the current Visual selection across sidebar, editor & preview
+--- @param action "collapse" | "expand" | "toggle"
+--- @param start_row? number optional 1-indexed start row (for programmatic/test calls)
+--- @param end_row? number optional 1-indexed end row
+function M.fold_visual(action, start_row, end_row)
+  action = action or "collapse"
+  local s_row, e_row = start_row, end_row
+  if not s_row or not e_row then
+    local p1 = vim.fn.line("v")
+    local p2 = vim.fn.line(".")
+    s_row = math.min(p1, p2)
+    e_row = math.max(p1, p2)
+    -- Exit visual mode cleanly before mutating folds/sidebar
+    local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
+    pcall(vim.api.nvim_feedkeys, esc, "nx", false)
+  end
+
+  local wins = M.resolve_windows()
+  ensure_folds_attached(wins)
+  local cur_win = vim.api.nvim_get_current_win()
+  local target_lnums = {}
+  local seen = {}
+
+  local function add_target(lnum)
+    if lnum and lnum > 0 and not seen[lnum] then
+      seen[lnum] = true
+      table.insert(target_lnums, lnum)
+    end
+  end
+
+  if cur_win == wins.sidebar_win then
+    local ok_sb, sb = pcall(require, "super-markdown.toc.sidebar")
+    if ok_sb and sb.get_item_at_row then
+      for r = s_row, e_row do
+        local item = sb.get_item_at_row(r)
+        if item and item.heading then
+          add_target(item.heading.lnum)
+        end
+      end
+    end
+  elseif cur_win == wins.preview_win then
+    local ok_pp, pp = pcall(require, "super-markdown.preview_pane")
+    if ok_pp and pp.map_preview_to_source and wins.source_buf then
+      local s_start = pp.map_preview_to_source(s_row) or 1
+      local s_end = pp.map_preview_to_source(e_row) or s_start
+      if s_start > s_end then s_start, s_end = s_end, s_start end
+      local toc = require("super-markdown.toc")
+      local headings = toc.get_headings(wins.source_buf)
+      for _, h in ipairs(headings) do
+        if h.lnum >= s_start and h.lnum <= s_end then
+          add_target(h.lnum)
+        end
+      end
+      if #target_lnums == 0 then
+        local enc = M.find_heading_at(wins.source_buf, s_start)
+        if enc then add_target(enc.lnum) end
+      end
+    end
+  elseif wins.source_buf and vim.api.nvim_buf_is_valid(wins.source_buf) then
+    local toc = require("super-markdown.toc")
+    local headings = toc.get_headings(wins.source_buf)
+    for _, h in ipairs(headings) do
+      if h.lnum >= s_row and h.lnum <= e_row then
+        add_target(h.lnum)
+      end
+    end
+    if #target_lnums == 0 then
+      local enc = M.find_heading_at(wins.source_buf, s_row)
+      if enc then add_target(enc.lnum) end
+    end
+  end
+
+  if #target_lnums == 0 then
+    return 0
+  end
+
+  -- Collapse bottom-up so child folds close before parent headings
+  if action == "collapse" then
+    table.sort(target_lnums, function(a, b) return a > b end)
+    for _, lnum in ipairs(target_lnums) do
+      M.collapse_header(lnum)
+    end
+  elseif action == "expand" then
+    table.sort(target_lnums, function(a, b) return a < b end)
+    for _, lnum in ipairs(target_lnums) do
+      M.expand_header(lnum)
+    end
+  else
+    table.sort(target_lnums, function(a, b) return a > b end)
+    for _, lnum in ipairs(target_lnums) do
+      M.toggle_header(lnum)
+    end
+  end
+
+  return #target_lnums
+end
+
 --- Collapse all sections across sidebar, edit view, and preview pane (zM)
 function M.collapse_all()
   local wins = M.resolve_windows()

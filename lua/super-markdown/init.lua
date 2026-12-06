@@ -193,9 +193,13 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.fold_all, M.collapse_all, "Fold all sections across views")
   bmap("n", km.unfold_all, M.expand_all, "Unfold all sections across views")
   bmap("n", km.fold_toggle, M.toggle_header, "Toggle fold under cursor across views")
+  bmap("x", km.fold_toggle, function() folds.fold_visual("toggle") end, "Toggle folds in visual selection across views")
   bmap("n", "za", M.toggle_header, "Toggle fold under cursor across views")
+  bmap("x", "za", function() folds.fold_visual("toggle") end, "Toggle folds in visual selection across views")
   bmap("n", "zc", M.collapse_header, "Collapse fold under cursor across views")
+  bmap("x", "zc", function() folds.fold_visual("collapse") end, "Collapse folds in visual selection across views")
   bmap("n", "zo", M.expand_header, "Expand fold under cursor across views")
+  bmap("x", "zo", function() folds.fold_visual("expand") end, "Expand folds in visual selection across views")
   bmap("n", "zM", M.collapse_all, "Collapse all sections across views")
   bmap("n", "zR", M.expand_all, "Expand all sections across views")
   bmap("n", "zm", M.fold_more, "Fold more across views")
@@ -393,6 +397,7 @@ M.expand_all = folds.expand_all
 M.collapse_header = folds.collapse_header
 M.expand_header = folds.expand_header
 M.toggle_header = folds.toggle_header
+M.fold_visual = folds.fold_visual
 M.fold_more = folds.fold_more
 M.fold_less = folds.fold_less
 M.fold_level = folds.fold_level
