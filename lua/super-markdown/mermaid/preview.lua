@@ -10,8 +10,17 @@ local M = {}
 
 local preview_win = nil
 local preview_buf = nil
+local active_src_bufnr = nil
 local NS_ID = vim.api.nvim_create_namespace("super_markdown_mermaid_popup")
 local ascii_cache = {} -- key (renderer:width:hash) -> render result
+
+function M.is_open()
+  return preview_win ~= nil and vim.api.nvim_win_is_valid(preview_win)
+end
+
+function M.get_window()
+  return M.is_open() and preview_win or nil
+end
 
 local function is_wsl()
   return vim.fn.has("wsl") == 1 or vim.env.WSL_DISTRO_NAME ~= nil or vim.env.WSL_INTEROP ~= nil
@@ -99,6 +108,7 @@ function M.build_image_cmd(png_path, width, height, term_type)
 end
 
 function M.close()
+  local prev_src_buf = active_src_bufnr
   if preview_win and vim.api.nvim_win_is_valid(preview_win) then
     graphics.clear_window(preview_win)
     pcall(vim.api.nvim_win_close, preview_win, true)
@@ -108,6 +118,30 @@ function M.close()
   end
   preview_win = nil
   preview_buf = nil
+  active_src_bufnr = nil
+
+  local ok_mmd, mermaid_init = pcall(require, "super-markdown.mermaid")
+  local active_r = (ok_mmd and mermaid_init.get_active_renderer and mermaid_init.get_active_renderer()) or "internal"
+  if active_r ~= "mmdc" then
+    graphics.clear_all()
+  end
+
+  vim.schedule(function()
+    if M.is_open() then
+      return
+    end
+    local cur_r = (ok_mmd and mermaid_init.get_active_renderer and mermaid_init.get_active_renderer()) or "internal"
+    if cur_r ~= "mmdc" then
+      graphics.clear_all()
+    end
+    if prev_src_buf and vim.api.nvim_buf_is_valid(prev_src_buf) and ok_mmd and mermaid_init.render_status then
+      pcall(mermaid_init.render_status, prev_src_buf)
+    end
+    local pp = package.loaded["super-markdown.preview_pane"]
+    if pp and pp.is_open and pp.is_open() then
+      pcall(pp.refresh, true)
+    end
+  end)
 end
 
 local function style_ascii_buffer(buf)
@@ -295,6 +329,11 @@ function M.open(mermaid_code, open_opts)
   M.close()
   open_opts = open_opts or {}
   local src_bufnr = open_opts.bufnr or vim.api.nvim_get_current_buf()
+  local src_win = vim.api.nvim_get_current_win()
+  active_src_bufnr = src_bufnr
+  if src_win and vim.api.nvim_win_is_valid(src_win) then
+    graphics.clear_window(src_win)
+  end
   local diagram_index = open_opts.diagram_index
   local mmdc_opts = { bufnr = src_bufnr, diagram_index = diagram_index }
 
@@ -454,6 +493,39 @@ function M.open(mermaid_code, open_opts)
         })
         update_win_chrome()
         show_latest_image()
+      else
+        -- Native SVG rasterizer failed (e.g. diagram still emitted <foreignObject> HTML labels);
+        -- disable SVG rasterization for this diagram and fall back to Chromium-rendered PNG.
+        if latest_result then
+          latest_result.svg = nil
+          latest_result.rasterizer = nil
+        end
+        update_win_chrome()
+        if latest_result and latest_result.png and vim.fn.filereadable(latest_result.png) == 1 then
+          show_latest_image()
+        else
+          local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
+          if cached_png then
+            latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
+            show_latest_image()
+          else
+            show_status_message("󰡷 Rendering Mermaid PNG via mmdc...", bind_keys)
+            mmdc.compile(mermaid_code, mmdc_opts, function(c_err, c_res)
+              if my_render_seq ~= render_seq then return end
+              if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then return end
+              if not c_err and c_res and c_res.png then
+                latest_result = vim.tbl_extend("force", latest_result or {}, c_res)
+                update_win_chrome()
+                show_latest_image()
+              else
+                mode = "ascii"
+                latest_result = render_current_ascii()
+                M._show_ascii(latest_result, bind_keys)
+                vim.notify("SuperMarkdown: " .. tostring(c_err or r_err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+              end
+            end)
+          end
+        end
       end
     end)
   end
@@ -575,13 +647,23 @@ function M.open(mermaid_code, open_opts)
 
     if current_renderer == "mmdc" then
       render_mmdc_image()
+      if src_bufnr and vim.api.nvim_buf_is_valid(src_bufnr) then
+        pcall(mermaid_init.render_status, src_bufnr)
+      end
+      local pp = package.loaded["super-markdown.preview_pane"]
+      if pp and pp.is_open and pp.is_open() then
+        pp.refresh(true)
+      end
+      vim.notify("SuperMarkdown: Switched Mermaid preview to mmdc renderer 󰡷", vim.log.levels.INFO)
     else
       render_seq = render_seq + 1
       mode = "ascii"
       graphics.clear_all()
       latest_result = render_current_ascii()
       M._show_ascii(latest_result, bind_keys)
-      pcall(mermaid_init.render_status)
+      if src_bufnr and vim.api.nvim_buf_is_valid(src_bufnr) then
+        pcall(mermaid_init.render_status, src_bufnr)
+      end
       local pp = package.loaded["super-markdown.preview_pane"]
       if pp and pp.is_open and pp.is_open() then
         pp.refresh(true)
@@ -857,12 +939,32 @@ function M.open(mermaid_code, open_opts)
     pattern = tostring(preview_win),
     once = true,
     callback = function()
+      local closed_src = active_src_bufnr
       if preview_win then
         graphics.clear_window(preview_win)
       end
       if preview_buf and vim.api.nvim_buf_is_valid(preview_buf) then
         graphics.clear_buffer(preview_buf)
       end
+      preview_win = nil
+      preview_buf = nil
+      active_src_bufnr = nil
+      if mermaid_init.get_active_renderer() ~= "mmdc" then
+        graphics.clear_all()
+      end
+      vim.schedule(function()
+        if M.is_open() then return end
+        if mermaid_init.get_active_renderer() ~= "mmdc" then
+          graphics.clear_all()
+        end
+        if closed_src and vim.api.nvim_buf_is_valid(closed_src) then
+          pcall(mermaid_init.render_status, closed_src)
+        end
+        local pp = package.loaded["super-markdown.preview_pane"]
+        if pp and pp.is_open and pp.is_open() then
+          pcall(pp.refresh, true)
+        end
+      end)
     end,
   })
 

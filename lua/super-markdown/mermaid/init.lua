@@ -68,10 +68,30 @@ function M.set_renderer(name)
   diagram_cache = {}
   local active = M.get_active_renderer()
   vim.notify(string.format("SuperMarkdown: Mermaid renderer set to '%s' (active: %s) 󰡷", name, active), vim.log.levels.INFO)
-  M.render_status()
+  -- Re-render all loaded markdown buffers (not just current buf, which may be preview_pane or a float)
+  local rendered_any = false
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(b) then
+      local ft = vim.bo[b].filetype
+      if ft == "markdown" or ft == "md" or ft == "markdown.mdx" then
+        M.render_status(b)
+        rendered_any = true
+      end
+    end
+  end
+  if not rendered_any then
+    M.render_status()
+  end
   local pp = package.loaded["super-markdown.preview_pane"]
   if pp and pp.is_open and pp.is_open() then
     pp.refresh(true)
+  end
+  if active ~= "mmdc" then
+    vim.schedule(function()
+      if M.get_active_renderer() ~= "mmdc" and not (preview.is_open and preview.is_open()) then
+        graphics.clear_all()
+      end
+    end)
   end
   return true
 end
@@ -278,12 +298,11 @@ function M.render_inline(bufnr, ns_id, opts)
   -- Always clear standalone mermaid namespace & active inline graphics so diagrams never duplicate
   pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_ID, 0, -1)
   graphics.clear_buffer(bufnr)
-  -- Also remove any previously placed mermaid badge/diagram extmarks in ns_id if ns_id differs from NS_ID
-  if ns_id ~= NS_ID then
-    for idx_clear = 1, 64 do
-      pcall(vim.api.nvim_buf_del_extmark, bufnr, ns_id, 900000 + idx_clear * 2)
-      pcall(vim.api.nvim_buf_del_extmark, bufnr, ns_id, 900000 + idx_clear * 2 + 1)
-    end
+  -- Also remove any previously placed mermaid badge/diagram extmarks across both namespaces
+  local other_ns = (ns_id ~= NS_ID) and ns_id or vim.api.nvim_create_namespace("super_markdown_render")
+  for idx_clear = 1, 64 do
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, other_ns, 900000 + idx_clear * 2)
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, other_ns, 900000 + idx_clear * 2 + 1)
   end
   if opts.enabled == false or opts.inline == false then return end
 
@@ -438,6 +457,12 @@ function M.render_inline(bufnr, ns_id, opts)
 
   if has_mmdc_placements then
     vim.schedule(function()
+      if M.get_active_renderer() ~= "mmdc" then
+        return
+      end
+      if preview.is_open and preview.is_open() then
+        return
+      end
       if vim.api.nvim_buf_is_valid(bufnr) then
         local winid = vim.fn.bufwinid(bufnr)
         if winid ~= -1 and vim.api.nvim_win_is_valid(winid) then

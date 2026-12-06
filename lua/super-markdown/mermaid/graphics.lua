@@ -292,9 +292,9 @@ end
 --- @return string seq
 function M.build_kitty_delete(id)
   if id then
-    return string.format("\027_Ga=d,d=i,i=%d,q=2\027\\", id)
+    return string.format("\027_Ga=d,d=I,i=%d,q=2\027\\", id)
   end
-  return "\027_Ga=d,d=a,q=2\027\\"
+  return "\027_Ga=d,d=A,q=2\027\\"
 end
 
 --- Build iTerm2 OSC 1337 inline image escape sequence (WezTerm alternative)
@@ -352,6 +352,18 @@ local function ensure_autocmds()
     return
   end
   autocmd_group = vim.api.nvim_create_augroup("SuperMarkdownMermaidGraphics", { clear = true })
+
+  vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter" }, {
+    group = autocmd_group,
+    callback = function()
+      local winid = vim.api.nvim_get_current_win()
+      vim.schedule(function()
+        if vim.api.nvim_win_is_valid(winid) then
+          M.sync_window(winid)
+        end
+      end)
+    end,
+  })
 
   vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "VimResized" }, {
     group = autocmd_group,
@@ -549,6 +561,13 @@ function M.sync_window(winid)
   local bufnr = vim.api.nvim_win_get_buf(winid)
   local entries = placements_by_buf[bufnr]
   if not entries or vim.tbl_isempty(entries) then
+    M.clear_window(winid)
+    return
+  end
+
+  -- Do not draw background inline images underneath an open floating Mermaid preview window
+  local mp = package.loaded["super-markdown.mermaid.preview"]
+  if mp and mp.is_open and mp.is_open() and mp.get_window and mp.get_window() ~= winid then
     M.clear_window(winid)
     return
   end

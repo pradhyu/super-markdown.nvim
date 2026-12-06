@@ -71,6 +71,70 @@ local function get_default_puppeteer_config()
   return nil
 end
 
+--- Ensure a Mermaid JSON config with htmlLabels=false exists for native SVG rasterizers
+--- (rsvg-convert, resvg, ImageMagick ignore HTML <foreignObject> elements, which causes missing text)
+--- @param user_config_file string|nil
+--- @return string|nil path
+local function get_svg_mermaid_config(user_config_file)
+  local dir = get_cache_dir()
+  local cfg = {}
+  local user_tag = "default"
+  if type(user_config_file) == "string" and user_config_file ~= "" then
+    local expanded = vim.fn.expand(user_config_file)
+    local rf = io.open(expanded, "r")
+    if rf then
+      local raw = rf:read("*a")
+      rf:close()
+      local ok, decoded = pcall(vim.json.decode, raw or "")
+      if ok and type(decoded) == "table" then
+        cfg = decoded
+        user_tag = vim.fn.sha256(raw or ""):sub(1, 10)
+      end
+    end
+  end
+
+  local path = dir .. "/svg-mermaid-config-" .. user_tag .. ".json"
+  if vim.fn.filereadable(path) == 1 then
+    return path
+  end
+
+  cfg.htmlLabels = false
+  cfg.flowchart = type(cfg.flowchart) == "table" and cfg.flowchart or {}
+  cfg.flowchart.htmlLabels = false
+  cfg.class = type(cfg.class) == "table" and cfg.class or {}
+  cfg.class.htmlLabels = false
+  cfg.state = type(cfg.state) == "table" and cfg.state or {}
+  cfg.state.htmlLabels = false
+
+  local ok_enc, encoded = pcall(vim.json.encode, cfg)
+  if not ok_enc then
+    return nil
+  end
+  local wf = io.open(path, "w")
+  if wf then
+    wf:write(encoded .. "\n")
+    wf:close()
+    return path
+  end
+  return nil
+end
+
+--- Check whether an SVG file contains HTML <foreignObject> labels (unsupported by rsvg-convert/resvg/ImageMagick)
+--- @param svg_path string
+--- @return boolean
+function M.svg_has_foreign_object(svg_path)
+  if not svg_path or vim.fn.filereadable(svg_path) ~= 1 then
+    return false
+  end
+  local f = io.open(svg_path, "r")
+  if not f then
+    return false
+  end
+  local content = f:read("*a") or ""
+  f:close()
+  return content:find("<foreignObject", 1, true) ~= nil
+end
+
 --- Resolve output directory for rendered PNGs (defaults to `<project_root>/.mmdc`)
 --- @param bufnr number|nil
 --- @return string dir, boolean is_project_dir
@@ -354,6 +418,7 @@ local function resolve_opts(opts)
     config_file = opts.config_file or m_opts.config_file,
     puppeteer_config = opts.puppeteer_config or m_opts.puppeteer_config,
     args = opts.args or m_opts.args or {},
+    svg_mode = opts.svg_mode == true,
   }
 end
 
@@ -365,7 +430,7 @@ function M.cache_key(mermaid_code, opts)
   local r = resolve_opts(opts)
   local extra = type(r.args) == "table" and table.concat(r.args, " ") or ""
   local raw = table.concat({
-    "mmdc-v1",
+    r.svg_mode and "mmdc-svg-v2" or "mmdc-v1",
     tostring(r.theme),
     tostring(r.background),
     tostring(r.scale),
@@ -438,7 +503,14 @@ function M.build_args(mmd_path, png_path, opts)
     table.insert(args, tostring(r.height))
   end
 
-  if type(r.config_file) == "string" and r.config_file ~= "" then
+  local is_svg_out = r.svg_mode or (type(png_path) == "string" and png_path:match("%.svg$") ~= nil)
+  if is_svg_out then
+    local svg_cfg = get_svg_mermaid_config(r.config_file)
+    if svg_cfg and vim.fn.filereadable(svg_cfg) == 1 then
+      table.insert(args, "-c")
+      table.insert(args, svg_cfg)
+    end
+  elseif type(r.config_file) == "string" and r.config_file ~= "" then
     local expanded = vim.fn.expand(r.config_file)
     if vim.fn.filereadable(expanded) == 1 then
       table.insert(args, "-c")
@@ -604,16 +676,16 @@ end
 --- @param opts table|nil { bufnr?, diagram_index?, ... }
 --- @return string svg_path, string hash, string out_dir, string filename
 function M.resolve_svg_path(mermaid_code, opts)
-  opts = opts or {}
-  local hash = M.cache_key(mermaid_code, opts)
-  local out_dir, is_project = M.resolve_output_dir(opts.bufnr)
+  local s_opts = vim.tbl_extend("force", opts or {}, { svg_mode = true })
+  local hash = M.cache_key(mermaid_code, s_opts)
+  local out_dir, is_project = M.resolve_output_dir(s_opts.bufnr)
   local filename
-  if is_project and opts.bufnr and vim.api.nvim_buf_is_valid(opts.bufnr) then
-    local buf_name = vim.api.nvim_buf_get_name(opts.bufnr)
+  if is_project and s_opts.bufnr and vim.api.nvim_buf_is_valid(s_opts.bufnr) then
+    local buf_name = vim.api.nvim_buf_get_name(s_opts.bufnr)
     if buf_name and buf_name ~= "" then
       local stem = vim.fn.fnamemodify(buf_name, ":t:r"):gsub("[^%w%-%_]", "_")
-      if opts.diagram_index then
-        filename = string.format("%s_diagram_%d.svg", stem, opts.diagram_index)
+      if s_opts.diagram_index then
+        filename = string.format("%s_diagram_%d.svg", stem, s_opts.diagram_index)
       else
         filename = string.format("%s_%s.svg", stem, hash:sub(1, 8))
       end
@@ -630,8 +702,12 @@ end
 --- @param opts table|nil
 --- @return string|nil svg_path, string hash
 function M.get_cached_svg(mermaid_code, opts)
-  local svg_path, hash, out_dir, filename = M.resolve_svg_path(mermaid_code, opts)
+  local s_opts = vim.tbl_extend("force", opts or {}, { svg_mode = true })
+  local svg_path, hash, out_dir, filename = M.resolve_svg_path(mermaid_code, s_opts)
   if vim.fn.filereadable(svg_path) == 1 and vim.fn.getfsize(svg_path) > 0 then
+    if M.svg_has_foreign_object(svg_path) then
+      return nil, hash
+    end
     local hashes = read_hashes(out_dir)
     if filename:match("_diagram_%d+%.svg$") then
       if hashes[filename] == hash then
@@ -653,9 +729,10 @@ function M.compile_svg(mermaid_code, opts, callback)
     callback = opts
     opts = nil
   end
+  local s_opts = vim.tbl_extend("force", opts or {}, { svg_mode = true })
   callback = callback or function() end
 
-  local cached_svg, hash = M.get_cached_svg(mermaid_code, opts)
+  local cached_svg, hash = M.get_cached_svg(mermaid_code, s_opts)
   if cached_svg then
     _failed_hashes[hash] = nil
     callback(nil, {
@@ -666,7 +743,7 @@ function M.compile_svg(mermaid_code, opts, callback)
     return
   end
 
-  if not (opts and opts.force) and _failed_hashes[hash] then
+  if not (s_opts and s_opts.force) and _failed_hashes[hash] then
     callback(_failed_hashes[hash], nil)
     return
   end
@@ -690,7 +767,7 @@ function M.compile_svg(mermaid_code, opts, callback)
     end
   end
 
-  local svg_path, _, out_dir, filename = M.resolve_svg_path(mermaid_code, opts)
+  local svg_path, _, out_dir, filename = M.resolve_svg_path(mermaid_code, s_opts)
   local mmd_path = string.format("%s/.%s.svgtmp.%d.mmd", out_dir, hash:sub(1, 12), vim.fn.getpid())
   local tmp_svg = string.format("%s/.%s.svgtmp.%d.svg", out_dir, hash:sub(1, 12), vim.fn.getpid())
 
@@ -702,7 +779,7 @@ function M.compile_svg(mermaid_code, opts, callback)
   f:write(mermaid_code or "")
   f:close()
 
-  local args = M.build_args(mmd_path, tmp_svg, opts)
+  local args = M.build_args(mmd_path, tmp_svg, s_opts)
 
   local ok_sys, err_sys = pcall(vim.system, args, {}, function(obj)
     vim.schedule(function()
@@ -752,6 +829,11 @@ function M.rasterize_svg(svg_path, opts, callback)
 
   if not svg_path or vim.fn.filereadable(svg_path) ~= 1 then
     callback("SVG file not found: " .. tostring(svg_path), nil)
+    return
+  end
+
+  if M.svg_has_foreign_object(svg_path) then
+    callback("SVG contains HTML <foreignObject> labels unsupported by native rasterizers", nil)
     return
   end
 

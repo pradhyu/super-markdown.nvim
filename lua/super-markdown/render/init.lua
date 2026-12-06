@@ -290,6 +290,8 @@ function M.render(bufnr, force)
   -- 8. Render Mermaid diagrams automatically in line
   if config.options.mermaid and config.options.mermaid.enabled ~= false and config.options.mermaid.inline ~= false then
     mermaid.render_inline(bufnr, NS_ID, config.options.mermaid)
+  elseif mermaid.graphics and mermaid.graphics.clear_buffer then
+    mermaid.graphics.clear_buffer(bufnr)
   end
 
   -- 9. Refresh Executive Skim Mode if enabled
