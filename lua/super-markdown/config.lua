@@ -163,6 +163,7 @@ M.defaults = {
     enabled = true,
     syntax = true, -- syntax highlight raw mermaid diagram text in buffer
     inline = true, -- automatically render diagram in line inside the active buffer
+    disable_snacks_image = true, -- suppress snacks.image inline rendering on managed markdown buffers to prevent duplicate Mermaid PNGs
     conceal_code = false, -- optionally conceal raw mermaid code block lines
     renderer = "auto", -- "auto" (prefers termaid if installed, else internal), "termaid", "internal", "mmdc"
     termaid = {

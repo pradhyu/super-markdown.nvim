@@ -161,9 +161,14 @@ super-markdown.nvim/
 - **Display Modes**:
   - **Inline Status Extmark**: Displays `󰡷 [Mermaid: Ready | Press <leader>mp to preview]` above diagram.
   - **Floating Preview Window (`<leader>mp`)**:
-    - If running in Kitty terminal: Launches floating popup terminal with `kitten icat --align center <cached_png>`, or streams Kitty graphics protocol escape codes!
-    - Fallback: Formatted ASCII diagram rendered in floating window with syntax highlighting.
-    - Keymap inside preview: `o` to open in external viewer (`xdg-open`), `q` to close.
+    - Supports runtime vector-sharp SVG-to-PNG rasterization zoom (`resvg`, `rsvg-convert`, or ImageMagick) up to 600% with pan (`hjkl`) and high-res `.mmdc/` export (`S`).
+    - **SVG Text Fidelity (`htmlLabels: false`)**: Native SVG rasterizers (`rsvg-convert`, `resvg`, ImageMagick) do not render HTML `<foreignObject>` elements that Mermaid emits by default for flowchart/class/state labels. SVG compilation automatically passes a Mermaid config with `htmlLabels: false` so pure SVG `<text>` nodes are generated, and falls back to Chromium-rendered `mmdc` PNG if `<foreignObject>` is still detected.
+    - Fallback: Formatted Termaid / ASCII diagram rendered in floating window with syntax highlighting.
+    - Keymap inside preview: `+/-` zoom, `hjkl` pan, `S` save high-res PNG, `t` cycle renderer, `o` open in external viewer, `q` close.
+- **Known Plugin Conflict — `snacks.image` Double Rendering**:
+  - In distributions such as LazyVim / Omarchy where `snacks.nvim`'s `snacks.image` module is enabled by default, `snacks.image` independently hooks Markdown buffers and renders ```` ```mermaid ```` blocks inline as Kitty-graphics PNGs.
+  - When combined with `super-markdown.nvim`'s inline Mermaid renderer (Termaid, Internal, or `mmdc`), this causes **duplicate rendering** (e.g., a Termaid diagram immediately followed by a `snacks.image` PNG on the same block).
+  - **Resolution**: `super-markdown.nvim` automatically suppresses `snacks.image` inline document rendering on managed Markdown buffers (`mermaid.disable_snacks_image = true` by default) by disabling `Snacks.image.config.doc.inline`, marking `vim.b[bufnr].snacks_image_attached = true`, and cleaning any existing `snacks.image` autocmds/namespaces/placements on attach and inline render. Users who prefer `snacks.image` can set `mermaid.disable_snacks_image = false`.
 
 ### 3.3 TOC Viewer & Telescope Integration (`toc/`)
 - **Heading Extraction**:

@@ -288,6 +288,81 @@ function M.open_under_cursor_in_buffer(bufnr)
   end)
 end
 
+--- Suppress snacks.image inline document rendering on managed markdown buffers
+--- Prevents duplicate Mermaid rendering (e.g. Termaid + snacks.image PNG) in LazyVim/Omarchy setups.
+--- @param bufnr number|nil
+function M.suppress_snacks_image(bufnr)
+  local m_opts = (config.options and config.options.mermaid) or {}
+  if m_opts.disable_snacks_image == false then
+    return
+  end
+
+  -- 1. Disable snacks.image inline doc config if Snacks is already loaded
+  local snacks_global = rawget(_G, "Snacks")
+  local snacks_img = (type(snacks_global) == "table" and snacks_global.image)
+    or package.loaded["snacks.image"]
+  if type(snacks_img) == "table" then
+    local img_cfg = snacks_img.config or package.loaded["snacks.image.config"]
+    if type(img_cfg) == "table" and type(img_cfg.doc) == "table" then
+      img_cfg.doc.inline = false
+      img_cfg.doc.enabled = false
+    end
+  end
+  local snacks_cfg_mod = package.loaded["snacks.image.config"]
+  if type(snacks_cfg_mod) == "table" and type(snacks_cfg_mod.doc) == "table" then
+    snacks_cfg_mod.doc.inline = false
+    snacks_cfg_mod.doc.enabled = false
+  end
+
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
+    return
+  end
+
+  -- 2. Mark buffer as already handled so snacks.image.doc.attach(buf) skips it
+  pcall(function()
+    vim.b[bufnr].snacks_image_attached = true
+  end)
+
+  -- 3. Remove any snacks.image autocmds already attached to this buffer
+  local cleared_any = false
+  local ok_ac, autocmds = pcall(vim.api.nvim_get_autocmds, { buffer = bufnr })
+  if ok_ac and type(autocmds) == "table" then
+    for _, ac in ipairs(autocmds) do
+      local gname = type(ac.group_name) == "string" and ac.group_name:lower() or ""
+      if gname:find("snacks", 1, true) and gname:find("image", 1, true) then
+        if ac.id then
+          pcall(vim.api.nvim_del_autocmd, ac.id)
+          cleared_any = true
+        end
+      end
+    end
+  end
+
+  -- 4. Clear any snacks.image extmark namespaces on this buffer
+  local ok_ns, namespaces = pcall(vim.api.nvim_get_namespaces)
+  if ok_ns and type(namespaces) == "table" then
+    for name, id in pairs(namespaces) do
+      local lname = type(name) == "string" and name:lower() or ""
+      if lname:find("snacks", 1, true) and lname:find("image", 1, true) then
+        local ok_marks, marks = pcall(vim.api.nvim_buf_get_extmarks, bufnr, id, 0, -1, {})
+        if ok_marks and type(marks) == "table" and #marks > 0 then
+          cleared_any = true
+        end
+        pcall(vim.api.nvim_buf_clear_namespace, bufnr, id, 0, -1)
+      end
+    end
+  end
+
+  -- 5. Clean any active snacks.image placements on this buffer
+  if type(snacks_img) == "table" and type(snacks_img.placement) == "table" and type(snacks_img.placement.clean) == "function" then
+    pcall(snacks_img.placement.clean, bufnr)
+  end
+
+  if cleared_any and M.get_active_renderer() ~= "mmdc" then
+    graphics.clear_all()
+  end
+end
+
 --- Render all Mermaid diagrams automatically in line into the buffer
 function M.render_inline(bufnr, ns_id, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
@@ -295,6 +370,7 @@ function M.render_inline(bufnr, ns_id, opts)
   opts = opts or config.options.mermaid or {}
 
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
+  M.suppress_snacks_image(bufnr)
   -- Always clear standalone mermaid namespace & active inline graphics so diagrams never duplicate
   pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_ID, 0, -1)
   graphics.clear_buffer(bufnr)

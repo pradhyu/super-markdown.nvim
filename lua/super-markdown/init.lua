@@ -48,6 +48,7 @@ function M.setup(user_opts)
   highlights.setup()
   pcall(function() require("super-markdown.mermaid.termaid").clear_cache() end)
   pcall(function() require("super-markdown.mermaid.mmdc").clear_cache() end)
+  pcall(function() mermaid.suppress_snacks_image() end)
 
   -- Register global autocommands
   local augroup = vim.api.nvim_create_augroup("SuperMarkdownGlobal", { clear = true })
@@ -71,6 +72,7 @@ function M.setup(user_opts)
     pattern = config.options.filetypes,
     callback = function(args)
       local bufnr = args.buf
+      pcall(mermaid.suppress_snacks_image, bufnr)
       purge_buffer_autocmds(bufnr)
       local buf_group = vim.api.nvim_create_augroup("SuperMarkdownBuf_" .. bufnr, { clear = true })
 
