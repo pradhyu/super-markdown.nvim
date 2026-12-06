@@ -71,7 +71,7 @@ function M.set_renderer(name)
   M.render_status()
   local pp = package.loaded["super-markdown.preview_pane"]
   if pp and pp.is_open and pp.is_open() then
-    pp.refresh()
+    pp.refresh(true)
   end
   return true
 end
@@ -289,6 +289,9 @@ function M.render_inline(bufnr, ns_id, opts)
 
   local blocks = M.get_blocks(bufnr)
   local active_renderer = M.get_active_renderer()
+  if active_renderer ~= "mmdc" then
+    graphics.clear_all()
+  end
   local pp = package.loaded["super-markdown.preview_pane"]
   local wp = package.loaded["super-markdown.web_preview"]
   local preview_pane_open = (pp and pp.is_open and pp.is_open())

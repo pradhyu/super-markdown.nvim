@@ -306,22 +306,27 @@ function M.open(mermaid_code, open_opts)
 
   local mermaid_init = require("super-markdown.mermaid")
   local current_renderer = mermaid_init.get_active_renderer()
+  local mode = (current_renderer == "mmdc") and "image" or "ascii"
+  local latest_result = nil
+  local render_seq = 0
+  local raster_seq = 0
   local zoom = 1.0
   local pan_x = 0.0
   local pan_y = 0.0
 
   local function build_title()
     local theme_tag = (current_renderer == "mmdc") and (" · " .. mmdc.get_theme()) or ""
-    return string.format(" 󰡷 Mermaid Diagram Preview (%s%s · %d%%) ", current_renderer, theme_tag, math.floor(zoom * 100 + 0.5))
+    local vec_tag = (mode == "image" and latest_result and latest_result.svg) and " · SVG" or ""
+    return string.format(" 󰡷 Mermaid Diagram Preview (%s%s%s · %d%%) ", current_renderer, vec_tag, theme_tag, math.floor(zoom * 100 + 0.5))
   end
 
   local function build_footer()
-    if width >= 114 then
-      return " [+/-] Zoom | [hjkl] Pan | [0] Reset | [b] Buffer | [t] Renderer | [T] Theme | [a] Img/ASCII | [?] Help | [q] Close "
-    elseif width >= 86 then
-      return " [+/-] Zoom | [hjkl] Pan | [b] Buf | [t] Rend | [T] Theme | [?] Help | [q] Close "
+    if width >= 122 then
+      return " [+/-] Zoom | [hjkl] Pan | [0] Reset | [S] Save | [b] Buffer | [t] Renderer | [T] Theme | [a] Img/ASCII | [?] Help | [q] Close "
+    elseif width >= 92 then
+      return " [+/-] Zoom | [hjkl] Pan | [S] Save | [b] Buf | [t] Rend | [T] Theme | [?] Help | [q] Close "
     else
-      return " [+/-] Zoom | [b] Buf | [t] Rend | [T] Theme | [?] Help | [q] Close "
+      return " [+/-] Zoom | [S] Save | [b] Buf | [t] Rend | [?] Help | [q] Close "
     end
   end
 
@@ -356,9 +361,9 @@ function M.open(mermaid_code, open_opts)
   })
   pcall(vim.api.nvim_set_option_value, "wrap", false, { win = preview_win })
 
-  local mode = (current_renderer == "mmdc") and "image" or "ascii"
-  local latest_result = nil
-  local render_seq = 0
+  local function get_svg_base_width()
+    return math.max(1600, math.floor(width * 18))
+  end
 
   local code_hash = vim.fn.sha256(mermaid_code or "")
 
@@ -417,19 +422,88 @@ function M.open(mermaid_code, open_opts)
     return { zoom = zoom, pan_x = pan_x, pan_y = pan_y }
   end
 
+  local function show_latest_image()
+    M._show_image(latest_result, width, height, bind_keys, function()
+      mode = "ascii"
+      M._show_ascii(render_current_ascii(), bind_keys)
+    end, get_view_opts())
+  end
+
+  local function rasterize_current_svg(svg_path, my_render_seq)
+    raster_seq = raster_seq + 1
+    local my_raster_seq = raster_seq
+    local target_zoom = zoom
+    mmdc.rasterize_svg(svg_path, {
+      zoom = target_zoom,
+      base_width = get_svg_base_width(),
+    }, function(r_err, r_res)
+      if my_render_seq ~= render_seq or my_raster_seq ~= raster_seq then
+        return
+      end
+      if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
+        return
+      end
+      if not r_err and r_res and r_res.png then
+        latest_result = vim.tbl_extend("force", latest_result or {}, {
+          svg = svg_path,
+          png = r_res.png,
+          raster_zoom = target_zoom,
+          rasterizer = r_res.rasterizer,
+          width = r_res.width,
+          height = r_res.height,
+        })
+        update_win_chrome()
+        show_latest_image()
+      end
+    end)
+  end
+
   local function render_mmdc_image()
     render_seq = render_seq + 1
     local my_seq = render_seq
     mode = "image"
     update_win_chrome()
 
+    local has_rasterizer = mmdc.detect_rasterizer and mmdc.detect_rasterizer() ~= nil
+    if has_rasterizer and mmdc.is_available() then
+      local cached_svg = mmdc.get_cached_svg(mermaid_code, mmdc_opts)
+      if cached_svg then
+        latest_result = vim.tbl_extend("force", latest_result or {}, { svg = cached_svg })
+        rasterize_current_svg(cached_svg, my_seq)
+        return
+      end
+
+      -- Show cached PNG immediately if available while vector SVG compiles in background
+      local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
+      if cached_png then
+        latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
+        show_latest_image()
+      else
+        show_status_message("󰡷 Compiling vector SVG via mmdc...", bind_keys)
+      end
+
+      mmdc.compile_svg(mermaid_code, mmdc_opts, function(err, res)
+        if my_seq ~= render_seq then return end
+        if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then
+          return
+        end
+        if not err and res and res.svg then
+          latest_result = vim.tbl_extend("force", latest_result or {}, { svg = res.svg })
+          rasterize_current_svg(res.svg, my_seq)
+        elseif not cached_png then
+          mode = "ascii"
+          latest_result = render_current_ascii()
+          M._show_ascii(latest_result, bind_keys)
+          vim.notify("SuperMarkdown: " .. tostring(err or "mmdc SVG compilation failed"), vim.log.levels.WARN)
+        end
+      end)
+      return
+    end
+
     local cached_png = mmdc.get_cached_png(mermaid_code, mmdc_opts)
     if cached_png then
       latest_result = vim.tbl_extend("force", latest_result or {}, { png = cached_png })
-      M._show_image(latest_result, width, height, bind_keys, function()
-        mode = "ascii"
-        M._show_ascii(render_current_ascii(), bind_keys)
-      end, get_view_opts())
+      show_latest_image()
       return
     end
 
@@ -441,10 +515,7 @@ function M.open(mermaid_code, open_opts)
       end
       if not err and res and res.png then
         latest_result = vim.tbl_extend("force", latest_result or {}, res)
-        M._show_image(latest_result, width, height, bind_keys, function()
-          mode = "ascii"
-          M._show_ascii(render_current_ascii(), bind_keys)
-        end, get_view_opts())
+        show_latest_image()
       else
         mode = "ascii"
         latest_result = render_current_ascii()
@@ -457,10 +528,12 @@ function M.open(mermaid_code, open_opts)
   local function refresh_view_transform()
     update_win_chrome()
     if mode == "image" and latest_result and latest_result.png then
-      M._show_image(latest_result, width, height, bind_keys, function()
-        mode = "ascii"
-        M._show_ascii(render_current_ascii(), bind_keys)
-      end, get_view_opts())
+      show_latest_image()
+      if latest_result.svg and latest_result.raster_zoom ~= zoom and mmdc.detect_rasterizer and mmdc.detect_rasterizer() then
+        rasterize_current_svg(latest_result.svg, render_seq)
+      end
+    elseif mode == "image" and latest_result and latest_result.svg and mmdc.detect_rasterizer and mmdc.detect_rasterizer() then
+      rasterize_current_svg(latest_result.svg, render_seq)
     else
       latest_result = render_current_ascii()
       M._show_ascii(latest_result, bind_keys)
@@ -505,8 +578,14 @@ function M.open(mermaid_code, open_opts)
     else
       render_seq = render_seq + 1
       mode = "ascii"
+      graphics.clear_all()
       latest_result = render_current_ascii()
       M._show_ascii(latest_result, bind_keys)
+      pcall(mermaid_init.render_status)
+      local pp = package.loaded["super-markdown.preview_pane"]
+      if pp and pp.is_open and pp.is_open() then
+        pp.refresh(true)
+      end
       vim.notify("SuperMarkdown: Switched Mermaid preview to " .. current_renderer .. " renderer 󰡷", vim.log.levels.INFO)
     end
   end
@@ -524,13 +603,13 @@ function M.open(mermaid_code, open_opts)
       require("super-markdown.help").toggle("mermaid")
     end)
 
-    -- Zoom & Pan controls (for both huge PNGs and wide ASCII diagrams)
+    -- Zoom & Pan controls (vector-sharp SVG re-rasterization up to 600% when rasterizer available)
     set_keymap("+", function()
-      zoom = math.min(4.0, zoom + 0.25)
+      zoom = math.min(6.0, zoom + 0.25)
       refresh_view_transform()
     end)
     set_keymap("=", function()
-      zoom = math.min(4.0, zoom + 0.25)
+      zoom = math.min(6.0, zoom + 0.25)
       refresh_view_transform()
     end)
     set_keymap("-", function()
@@ -556,6 +635,78 @@ function M.open(mermaid_code, open_opts)
     set_keymap("<Up>", function() pan_view(0, -1) end)
     set_keymap("j", function() pan_view(0, 1) end)
     set_keymap("<Down>", function() pan_view(0, 1) end)
+
+    -- Save current (or zoomed high-resolution) PNG image to project .mmdc/ folder
+    set_keymap("S", function()
+      local save_opts = vim.tbl_extend("force", mmdc_opts, { zoom = zoom })
+      local function do_save(src_png)
+        local dest, err, w, h = mmdc.save_high_res_png(src_png, mermaid_code, save_opts)
+        if not dest then
+          vim.notify("SuperMarkdown: Failed to save PNG — " .. tostring(err), vim.log.levels.WARN)
+          return
+        end
+        local rel = vim.fn.fnamemodify(dest, ":.")
+        local dims_str = (w and h) and string.format(" (%dx%d)", w, h) or ""
+        vim.notify(string.format("SuperMarkdown: Saved high-res PNG ➔ %s%s 󰆓", rel, dims_str), vim.log.levels.INFO)
+      end
+
+      local has_rasterizer = mmdc.detect_rasterizer and mmdc.detect_rasterizer() ~= nil
+      if latest_result and latest_result.png and vim.fn.filereadable(latest_result.png) == 1 then
+        if not (latest_result.svg and has_rasterizer and latest_result.raster_zoom ~= zoom) then
+          do_save(latest_result.png)
+          return
+        end
+      end
+
+      if has_rasterizer and mmdc.is_available() then
+        local function raster_and_save(svg_path)
+          vim.notify(string.format("SuperMarkdown: Rasterizing %d%% high-res PNG for .mmdc/ ...", math.floor(zoom * 100 + 0.5)), vim.log.levels.INFO)
+          mmdc.rasterize_svg(svg_path, {
+            zoom = zoom,
+            base_width = get_svg_base_width(),
+          }, function(r_err, r_res)
+            if not r_err and r_res and r_res.png then
+              latest_result = vim.tbl_extend("force", latest_result or {}, {
+                svg = svg_path,
+                png = r_res.png,
+                raster_zoom = zoom,
+                rasterizer = r_res.rasterizer,
+              })
+              do_save(r_res.png)
+            else
+              vim.notify("SuperMarkdown: " .. tostring(r_err or "SVG rasterization failed"), vim.log.levels.WARN)
+            end
+          end)
+        end
+
+        local svg = (latest_result and latest_result.svg and vim.fn.filereadable(latest_result.svg) == 1)
+          and latest_result.svg
+          or mmdc.get_cached_svg(mermaid_code, mmdc_opts)
+        if svg then
+          raster_and_save(svg)
+        else
+          vim.notify("SuperMarkdown: Compiling vector SVG to save high-res PNG...", vim.log.levels.INFO)
+          mmdc.compile_svg(mermaid_code, mmdc_opts, function(err, res)
+            if not err and res and res.svg then
+              raster_and_save(res.svg)
+            else
+              vim.notify("SuperMarkdown: " .. tostring(err or "mmdc SVG compilation failed"), vim.log.levels.WARN)
+            end
+          end)
+        end
+      elseif mmdc.is_available() then
+        vim.notify("SuperMarkdown: Rendering PNG to .mmdc/ ...", vim.log.levels.INFO)
+        mmdc.compile(mermaid_code, mmdc_opts, function(err, res)
+          if not err and res and res.png then
+            do_save(res.png)
+          else
+            vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
+          end
+        end)
+      else
+        vim.notify("SuperMarkdown: 'mmdc' CLI is not installed — cannot save PNG.", vim.log.levels.WARN)
+      end
+    end)
 
     -- Open rendered .mmdc/*.png image in a dedicated Neovim buffer
     set_keymap("b", function()
@@ -819,10 +970,11 @@ function M._show_image(result, width, height, bind_keys, fallback_fn, view_opts)
     src_y = math.floor(pan_y * math.max(0, dims.px_height - src_h) + 0.5)
   end
 
-  local rel_png = vim.fn.fnamemodify(result.png, ":.")
+  local display_path = vim.fn.fnamemodify(result.svg or result.png, ":.")
+  local engine_tag = (result.svg and result.rasterizer) and ("SVG→" .. result.rasterizer .. " · ") or ""
   local dim_label = (dims.px_width and dims.px_height)
-    and string.format("  󰡷 %s  [%dx%d · %d%%]", rel_png, dims.px_width, dims.px_height, math.floor(zoom * 100 + 0.5))
-    or string.format("  󰡷 %s  [%d%%]", rel_png, math.floor(zoom * 100 + 0.5))
+    and string.format("  󰡷 %s  [%s%dx%d · %d%%]", display_path, engine_tag, dims.px_width, dims.px_height, math.floor(zoom * 100 + 0.5))
+    or string.format("  󰡷 %s  [%s%d%%]", display_path, engine_tag, math.floor(zoom * 100 + 0.5))
 
   local lines = { dim_label }
   for _ = 1, draw_rows + 1 do

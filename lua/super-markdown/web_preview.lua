@@ -804,16 +804,28 @@ function M._build_html()
       document.body.classList.toggle("serif");
       document.getElementById("btn-serif").classList.toggle("active", document.body.classList.contains("serif"));
     }
-    function zoomModal(delta) {
-      modalZoom = Math.max(0.5, Math.min(4.0, modalZoom + delta));
+    function applyModalZoom() {
       const svg = document.querySelector("#modal-inner svg");
-      if (svg) svg.style.transform = `scale(${modalZoom})`;
-      if (svg) svg.style.transformOrigin = "top left";
+      if (!svg) return;
+      svg.style.transform = "";
+      if (modalZoom === 1.0) {
+        svg.style.width = "";
+        svg.style.maxWidth = "";
+      } else {
+        const baseW = parseFloat(svg.dataset.baseWidth || svg.getBoundingClientRect().width || 800);
+        if (!svg.dataset.baseWidth) svg.dataset.baseWidth = String(baseW);
+        svg.style.maxWidth = "none";
+        svg.style.width = `${Math.round(baseW * modalZoom)}px`;
+        svg.style.height = "auto";
+      }
+    }
+    function zoomModal(delta) {
+      modalZoom = Math.max(0.5, Math.min(6.0, Math.round((modalZoom + delta) * 100) / 100));
+      applyModalZoom();
     }
     function resetModalZoom() {
       modalZoom = 1.0;
-      const svg = document.querySelector("#modal-inner svg");
-      if (svg) svg.style.transform = "";
+      applyModalZoom();
     }
 
     function applyTheme(t) {

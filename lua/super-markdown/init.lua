@@ -280,6 +280,12 @@ function M.reload()
     if preview_pane.is_open() then
       preview_pane.close()
     end
+    if web_preview and web_preview.stop then
+      web_preview.stop(true)
+    end
+    if mermaid and mermaid.graphics and mermaid.graphics.clear_all then
+      mermaid.graphics.clear_all()
+    end
   end)
 
   for k, _ in pairs(package.loaded) do

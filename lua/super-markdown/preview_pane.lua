@@ -1231,9 +1231,11 @@ function M.refresh(force)
   local src_tick = vim.api.nvim_buf_get_changedtick(source_buf)
   local refresh_key = string.format("%d:%d:%d:%d:%s:%.2f", preview_buf, source_buf, src_tick, win_w, tostring(active_renderer), mermaid_zoom)
   if not force and last_refresh_key == refresh_key then
+    local gfx_mod = require("super-markdown.mermaid.graphics")
     if active_renderer == "mmdc" then
-      local gfx_mod = require("super-markdown.mermaid.graphics")
       gfx_mod.sync_window(preview_win)
+    else
+      gfx_mod.clear_all()
     end
     return
   end
@@ -1269,7 +1271,12 @@ function M.refresh(force)
 
   vim.api.nvim_buf_clear_namespace(preview_buf, NS_ID, 0, -1)
   local gfx_mod = require("super-markdown.mermaid.graphics")
-  gfx_mod.clear_buffer(preview_buf)
+  if active_renderer ~= "mmdc" then
+    gfx_mod.clear_all()
+  else
+    gfx_mod.clear_window(preview_win)
+    gfx_mod.clear_buffer(preview_buf)
+  end
   local has_mmdc_placements = false
 
   for p_idx, meta in ipairs(out_meta) do
@@ -1460,6 +1467,12 @@ function M.switch_source(new_buf, new_win)
 
   attach_source_buf_autocmds()
   M.refresh()
+  if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+    pcall(function()
+      require("super-markdown.mermaid.graphics").clear_buffer(source_buf)
+      require("super-markdown.render").render(source_buf)
+    end)
+  end
   pcall(function()
     require("super-markdown.preview_pane").sync_from_source()
   end)
@@ -2541,6 +2554,7 @@ function M.open(opts)
   M.refresh()
   if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
     pcall(function()
+      require("super-markdown.mermaid.graphics").clear_buffer(source_buf)
       require("super-markdown.render").render(source_buf)
     end)
   end

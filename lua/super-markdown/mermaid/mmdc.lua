@@ -5,13 +5,17 @@ local M = {}
 
 local _cached_cmd = nil
 local _cached_available = nil
+local _cached_rasterizer = nil -- { name = string, bin = string } | false
 local _inflight = {} -- hash -> list of callbacks
+local _inflight_svg = {} -- hash -> list of callbacks
+local _inflight_raster = {} -- key -> list of callbacks
 local _failed_hashes = {} -- hash -> concise error message
 
 --- Clear cached command detection & failed compilation cache (e.g. after install or config change)
 function M.clear_cache()
   _cached_cmd = nil
   _cached_available = nil
+  _cached_rasterizer = nil
   _failed_hashes = {}
 end
 
@@ -565,6 +569,349 @@ function M.compile(mermaid_code, opts, callback)
     pcall(os.remove, tmp_png)
     finish("Failed to spawn mmdc: " .. tostring(err_sys), nil)
   end
+end
+
+--- Detect the fastest installed native SVG-to-PNG rasterizer for runtime vector-sharp zoom
+--- Prefers: resvg > rsvg-convert > magick > convert
+--- @return string|nil name, string|nil bin
+function M.detect_rasterizer()
+  if _cached_rasterizer ~= nil then
+    if _cached_rasterizer == false then
+      return nil, nil
+    end
+    return _cached_rasterizer.name, _cached_rasterizer.bin
+  end
+  local candidates = {
+    { name = "resvg", bins = { "resvg", "resvg.exe" } },
+    { name = "rsvg-convert", bins = { "rsvg-convert", "rsvg-convert.exe" } },
+    { name = "magick", bins = { "magick", "magick.exe" } },
+    { name = "convert", bins = { "convert" } },
+  }
+  for _, c in ipairs(candidates) do
+    for _, bin in ipairs(c.bins) do
+      if vim.fn.executable(bin) == 1 then
+        _cached_rasterizer = { name = c.name, bin = bin }
+        return c.name, bin
+      end
+    end
+  end
+  _cached_rasterizer = false
+  return nil, nil
+end
+
+--- Resolve target SVG path for a Mermaid diagram (stored alongside PNGs in `.mmdc/` or cache dir)
+--- @param mermaid_code string
+--- @param opts table|nil { bufnr?, diagram_index?, ... }
+--- @return string svg_path, string hash, string out_dir, string filename
+function M.resolve_svg_path(mermaid_code, opts)
+  opts = opts or {}
+  local hash = M.cache_key(mermaid_code, opts)
+  local out_dir, is_project = M.resolve_output_dir(opts.bufnr)
+  local filename
+  if is_project and opts.bufnr and vim.api.nvim_buf_is_valid(opts.bufnr) then
+    local buf_name = vim.api.nvim_buf_get_name(opts.bufnr)
+    if buf_name and buf_name ~= "" then
+      local stem = vim.fn.fnamemodify(buf_name, ":t:r"):gsub("[^%w%-%_]", "_")
+      if opts.diagram_index then
+        filename = string.format("%s_diagram_%d.svg", stem, opts.diagram_index)
+      else
+        filename = string.format("%s_%s.svg", stem, hash:sub(1, 8))
+      end
+    end
+  end
+  if not filename then
+    filename = string.format("%s.svg", hash:sub(1, 12))
+  end
+  return out_dir .. "/" .. filename, hash, out_dir, filename
+end
+
+--- Return cached SVG path if already compiled and valid, else nil
+--- @param mermaid_code string
+--- @param opts table|nil
+--- @return string|nil svg_path, string hash
+function M.get_cached_svg(mermaid_code, opts)
+  local svg_path, hash, out_dir, filename = M.resolve_svg_path(mermaid_code, opts)
+  if vim.fn.filereadable(svg_path) == 1 and vim.fn.getfsize(svg_path) > 0 then
+    local hashes = read_hashes(out_dir)
+    if filename:match("_diagram_%d+%.svg$") then
+      if hashes[filename] == hash then
+        return svg_path, hash
+      end
+      return nil, hash
+    end
+    return svg_path, hash
+  end
+  return nil, hash
+end
+
+--- Compile Mermaid diagram code to vector SVG asynchronously using mmdc
+--- @param mermaid_code string
+--- @param opts table|nil
+--- @param callback fun(err: string|nil, result: table|nil)
+function M.compile_svg(mermaid_code, opts, callback)
+  if type(opts) == "function" then
+    callback = opts
+    opts = nil
+  end
+  callback = callback or function() end
+
+  local cached_svg, hash = M.get_cached_svg(mermaid_code, opts)
+  if cached_svg then
+    _failed_hashes[hash] = nil
+    callback(nil, {
+      svg = cached_svg,
+      hash = hash,
+      cached = true,
+    })
+    return
+  end
+
+  if not (opts and opts.force) and _failed_hashes[hash] then
+    callback(_failed_hashes[hash], nil)
+    return
+  end
+
+  if not M.is_available() then
+    callback("mmdc CLI is not installed or not found in PATH", nil)
+    return
+  end
+
+  if _inflight_svg[hash] then
+    table.insert(_inflight_svg[hash], callback)
+    return
+  end
+  _inflight_svg[hash] = { callback }
+
+  local function finish(err, res)
+    local cbs = _inflight_svg[hash] or {}
+    _inflight_svg[hash] = nil
+    for _, cb in ipairs(cbs) do
+      pcall(cb, err, res)
+    end
+  end
+
+  local svg_path, _, out_dir, filename = M.resolve_svg_path(mermaid_code, opts)
+  local mmd_path = string.format("%s/.%s.svgtmp.%d.mmd", out_dir, hash:sub(1, 12), vim.fn.getpid())
+  local tmp_svg = string.format("%s/.%s.svgtmp.%d.svg", out_dir, hash:sub(1, 12), vim.fn.getpid())
+
+  local f = io.open(mmd_path, "w")
+  if not f then
+    finish("Failed to write temporary Mermaid file: " .. mmd_path, nil)
+    return
+  end
+  f:write(mermaid_code or "")
+  f:close()
+
+  local args = M.build_args(mmd_path, tmp_svg, opts)
+
+  local ok_sys, err_sys = pcall(vim.system, args, {}, function(obj)
+    vim.schedule(function()
+      pcall(os.remove, mmd_path)
+      if obj.code == 0 and vim.fn.filereadable(tmp_svg) == 1 and vim.fn.getfsize(tmp_svg) > 0 then
+        pcall(os.remove, svg_path)
+        local renamed = os.rename(tmp_svg, svg_path)
+        if not renamed then
+          pcall(vim.fn.rename, tmp_svg, svg_path)
+        end
+        _failed_hashes[hash] = nil
+        local hashes = read_hashes(out_dir)
+        hashes[filename] = hash
+        write_hashes(out_dir, hashes)
+        finish(nil, {
+          svg = svg_path,
+          hash = hash,
+          cached = false,
+        })
+      else
+        pcall(os.remove, tmp_svg)
+        local msg = format_mmdc_error(obj.stderr, obj.code)
+        _failed_hashes[hash] = msg
+        finish(msg, nil)
+      end
+    end)
+  end)
+
+  if not ok_sys then
+    pcall(os.remove, mmd_path)
+    pcall(os.remove, tmp_svg)
+    finish("Failed to spawn mmdc: " .. tostring(err_sys), nil)
+  end
+end
+
+--- Rasterize a vector SVG file to a crisp high-DPI PNG at the requested zoom level
+--- @param svg_path string
+--- @param opts table|nil { zoom?: number, base_width?: number, background?: string, hash?: string }
+--- @param callback fun(err: string|nil, result: table|nil)
+function M.rasterize_svg(svg_path, opts, callback)
+  if type(opts) == "function" then
+    callback = opts
+    opts = nil
+  end
+  opts = opts or {}
+  callback = callback or function() end
+
+  if not svg_path or vim.fn.filereadable(svg_path) ~= 1 then
+    callback("SVG file not found: " .. tostring(svg_path), nil)
+    return
+  end
+
+  local r_name, r_bin = M.detect_rasterizer()
+  if not r_name or not r_bin then
+    callback("No SVG rasterizer found (install resvg, librsvg/rsvg-convert, or ImageMagick)", nil)
+    return
+  end
+
+  local zoom = math.max(0.5, math.min(6.0, tonumber(opts.zoom) or 1.0))
+  local base_width = math.max(800, math.floor(tonumber(opts.base_width) or 1600))
+  local target_w = math.min(8192, math.max(800, math.floor(base_width * zoom + 0.5)))
+
+  local r = resolve_opts(opts)
+  local bg = opts.background or r.background or "#1e1e2e"
+  local stat = vim.uv.fs_stat(svg_path)
+  local mtime_tag = stat and string.format("%d_%d", stat.mtime and stat.mtime.sec or 0, stat.size or 0) or "0"
+  local key_seed = table.concat({ svg_path, mtime_tag, tostring(target_w), tostring(bg), r_name }, "\0")
+  local r_hash = vim.fn.sha256(key_seed):sub(1, 16)
+
+  local raster_dir = get_cache_dir() .. "/raster"
+  if vim.fn.isdirectory(raster_dir) == 0 then
+    vim.fn.mkdir(raster_dir, "p")
+  end
+  local out_png = string.format("%s/%s_w%d.png", raster_dir, r_hash, target_w)
+
+  if vim.fn.filereadable(out_png) == 1 and vim.fn.getfsize(out_png) > 0 then
+    local w, h = graphics.read_png_dimensions(out_png)
+    callback(nil, {
+      png = out_png,
+      svg = svg_path,
+      zoom = zoom,
+      target_width = target_w,
+      rasterizer = r_name,
+      cached = true,
+      width = w,
+      height = h,
+    })
+    return
+  end
+
+  if _inflight_raster[out_png] then
+    table.insert(_inflight_raster[out_png], callback)
+    return
+  end
+  _inflight_raster[out_png] = { callback }
+
+  local function finish(err, res)
+    local cbs = _inflight_raster[out_png] or {}
+    _inflight_raster[out_png] = nil
+    for _, cb in ipairs(cbs) do
+      pcall(cb, err, res)
+    end
+  end
+
+  local tmp_png = string.format("%s/.%s.tmp.%d.png", raster_dir, r_hash, vim.fn.getpid())
+  local cmd
+  if r_name == "resvg" then
+    cmd = { r_bin, "--width", tostring(target_w) }
+    if bg and bg ~= "" and bg ~= "transparent" then
+      table.insert(cmd, "--background")
+      table.insert(cmd, bg)
+    end
+    table.insert(cmd, svg_path)
+    table.insert(cmd, tmp_png)
+  elseif r_name == "rsvg-convert" then
+    cmd = { r_bin, "-w", tostring(target_w), "-f", "png", "-o", tmp_png }
+    if bg and bg ~= "" and bg ~= "transparent" then
+      table.insert(cmd, "-b")
+      table.insert(cmd, bg)
+    end
+    table.insert(cmd, svg_path)
+  else
+    -- ImageMagick (magick / convert)
+    local density = math.min(600, math.max(144, math.floor(144 * zoom + 0.5)))
+    cmd = { r_bin, "-background", (bg and bg ~= "" and bg) or "none", "-density", tostring(density), svg_path, "-resize", tostring(target_w) .. "x", tmp_png }
+  end
+
+  local ok_sys, err_sys = pcall(vim.system, cmd, {}, function(obj)
+    vim.schedule(function()
+      if obj.code == 0 and vim.fn.filereadable(tmp_png) == 1 and vim.fn.getfsize(tmp_png) > 0 then
+        pcall(os.remove, out_png)
+        local renamed = os.rename(tmp_png, out_png)
+        if not renamed then
+          pcall(vim.fn.rename, tmp_png, out_png)
+        end
+        local w, h = graphics.read_png_dimensions(out_png)
+        finish(nil, {
+          png = out_png,
+          svg = svg_path,
+          zoom = zoom,
+          target_width = target_w,
+          rasterizer = r_name,
+          cached = false,
+          width = w,
+          height = h,
+        })
+      else
+        pcall(os.remove, tmp_png)
+        local msg = vim.trim((obj.stderr or "") ~= "" and obj.stderr or ("SVG rasterizer exited with code " .. tostring(obj.code)))
+        finish(msg, nil)
+      end
+    end)
+  end)
+
+  if not ok_sys then
+    pcall(os.remove, tmp_png)
+    finish("Failed to spawn SVG rasterizer: " .. tostring(err_sys), nil)
+  end
+end
+
+--- Copy a rendered/rasterized high-res PNG into the project `.mmdc/` output folder
+--- When zoom ~= 1.0, appends `_<pct>pct` (e.g. `showcase_diagram_1_250pct.png`);
+--- when zoom == 1.0, saves directly to the canonical `<stem>_diagram_<idx>.png` and updates `.hashes.json`.
+--- @param src_png string path to source PNG file
+--- @param mermaid_code string
+--- @param opts table|nil { bufnr?, diagram_index?, zoom? }
+--- @return string|nil dest_path, string|nil err, number|nil width, number|nil height
+function M.save_high_res_png(src_png, mermaid_code, opts)
+  opts = opts or {}
+  if not src_png or vim.fn.filereadable(src_png) ~= 1 then
+    return nil, "Source PNG file not found"
+  end
+
+  local base_png, hash, out_dir, filename = M.resolve_png_path(mermaid_code, opts)
+  local zoom = tonumber(opts.zoom) or 1.0
+  local pct = math.floor(zoom * 100 + 0.5)
+  local dest_path = base_png
+  local is_canonical = true
+  if pct ~= 100 then
+    dest_path = base_png:gsub("%.png$", string.format("_%dpct.png", pct))
+    is_canonical = false
+  end
+
+  if src_png ~= dest_path then
+    local rf = io.open(src_png, "rb")
+    if not rf then
+      return nil, "Failed to read source PNG: " .. src_png
+    end
+    local bytes = rf:read("*a")
+    rf:close()
+    if not bytes or #bytes == 0 then
+      return nil, "Source PNG is empty"
+    end
+    local wf = io.open(dest_path, "wb")
+    if not wf then
+      return nil, "Failed to write PNG to: " .. dest_path
+    end
+    wf:write(bytes)
+    wf:close()
+  end
+
+  if is_canonical then
+    local hashes = read_hashes(out_dir)
+    hashes[filename] = hash
+    write_hashes(out_dir, hashes)
+  end
+
+  local w, h = graphics.read_png_dimensions(dest_path)
+  return dest_path, nil, w, h
 end
 
 --- Export all Mermaid diagrams in a markdown buffer as PNG files into `<project>/.mmdc/`

@@ -127,6 +127,7 @@ local function build_sections(context)
       { "+ / = / -", "Zoom In / Zoom Out (PNG & ASCII)" },
       { "h / j / k / l / Arrows", "Pan Across Large Diagrams / Zoomed PNGs" },
       { "0", "Reset Zoom & Pan to 100%" },
+      { "S", "Save Current / Zoomed High-Res PNG to .mmdc/" },
       { "b", "Open .mmdc/*.png Image in Dedicated Buffer" },
       { "t / " .. k_mmd_toggle, "Cycle Mermaid Renderer (Termaid / Internal / MMDC PNG)" },
       { "T", "Toggle mmdc PNG Theme (Dark ↔ Light)" },

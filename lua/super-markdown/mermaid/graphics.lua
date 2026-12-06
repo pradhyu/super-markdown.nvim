@@ -415,25 +415,33 @@ end
 --- Clear all registered placements and active terminal graphics for a buffer
 --- @param bufnr number
 function M.clear_buffer(bufnr)
+  local had_iterm2 = false
   local entries = placements_by_buf[bufnr]
   if entries then
     for id, entry in pairs(entries) do
       if entry.protocol == "kitty" then
         M.write_tty(M.build_kitty_delete(id))
+      elseif entry.protocol == "iterm2" then
+        had_iterm2 = true
       end
     end
     placements_by_buf[bufnr] = nil
   end
   -- Also prune from any window showing those IDs
-  for winid, active in pairs(active_win_images) do
+  for _, active in pairs(active_win_images) do
     for id, info in pairs(active) do
       if info.bufnr == bufnr then
         if info.protocol == "kitty" then
           M.write_tty(M.build_kitty_delete(id))
+        elseif info.protocol == "iterm2" then
+          had_iterm2 = true
         end
         active[id] = nil
       end
     end
+  end
+  if had_iterm2 and #vim.api.nvim_list_uis() > 0 then
+    pcall(vim.cmd, "redraw!")
   end
 end
 
@@ -444,6 +452,12 @@ function M.clear_all()
   end
   placements_by_buf = {}
   active_win_images = {}
+  -- Always emit a terminal-wide Kitty delete-all so orphaned PNGs (e.g. after reload
+  -- or renderer switch to termaid/internal) are unconditionally removed from screen.
+  local supported, term_type = M.is_supported()
+  if supported and M.select_protocol(term_type) == "kitty" then
+    M.write_tty(M.build_kitty_delete(nil))
+  end
 end
 
 --- Register an inline PNG placement for a buffer
