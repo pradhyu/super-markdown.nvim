@@ -894,14 +894,19 @@ function M.compile_document(bufnr, win_width)
               rows = dims.rows,
             }
           else
-            diagram_lines = { "Rendering Mermaid PNG to .mmdc/ via mmdc..." }
-            mmdc_mod.compile(code, mmdc_opts, function(err, res)
-              if not err and res and res.png and M.is_open() then
-                M.refresh(true)
-              elseif err then
-                vim.notify("SuperMarkdown: " .. tostring(err), vim.log.levels.WARN)
-              end
-            end)
+            local prev_err = mmdc_mod.get_error and mmdc_mod.get_error(code, mmdc_opts) or nil
+            if prev_err then
+              diagram_lines = { "󰀦 " .. prev_err }
+            else
+              diagram_lines = { "Rendering Mermaid PNG to .mmdc/ via mmdc..." }
+              mmdc_mod.compile(code, mmdc_opts, function(err, res)
+                if not err and res and res.png and M.is_open() then
+                  M.refresh(true)
+                elseif err and M.is_open() then
+                  M.refresh(true)
+                end
+              end)
+            end
           end
         else
           diagram_lines = mermaid_cache[hash]

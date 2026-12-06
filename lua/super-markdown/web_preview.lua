@@ -189,7 +189,25 @@ function M.is_terminal_open()
     and vim.api.nvim_buf_is_valid(term_buf)
 end
 
+--- Check whether the in-Neovim terminal browser is currently the only normal window in its tab
+--- @return boolean
+function M.is_only_mode()
+  if not M.is_terminal_open() then
+    return false
+  end
+  local tab = vim.api.nvim_win_get_tabpage(term_win)
+  local normal_wins = 0
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+    local cfg = vim.api.nvim_win_get_config(w)
+    if not cfg.relative or cfg.relative == "" then
+      normal_wins = normal_wins + 1
+    end
+  end
+  return normal_wins == 1
+end
+
 --- Close the in-Neovim terminal browser split and stop its process
+--- If the browser is in only-mode (sole window in the tab), restores the source markdown buffer first.
 function M.close_terminal()
   local job = term_job_id
   local win = term_win
@@ -202,16 +220,79 @@ function M.close_terminal()
     pcall(vim.fn.jobstop, job)
   end
   if win and vim.api.nvim_win_is_valid(win) then
-    pcall(vim.api.nvim_win_close, win, true)
+    local tab = vim.api.nvim_win_get_tabpage(win)
+    local normal_wins = 0
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+      local cfg = vim.api.nvim_win_get_config(w)
+      if not cfg.relative or cfg.relative == "" then
+        normal_wins = normal_wins + 1
+      end
+    end
+    if normal_wins <= 1 then
+      if active_buf and vim.api.nvim_buf_is_valid(active_buf) then
+        pcall(vim.api.nvim_win_set_buf, win, active_buf)
+      else
+        local fallback = vim.api.nvim_create_buf(true, false)
+        pcall(vim.api.nvim_win_set_buf, win, fallback)
+      end
+    else
+      pcall(vim.api.nvim_win_close, win, true)
+    end
   end
+  local function sync_source_buffer_render()
+    if active_buf and vim.api.nvim_buf_is_valid(active_buf) then
+      local ok_gfx, gfx = pcall(require, "super-markdown.mermaid.graphics")
+      if ok_gfx and gfx and gfx.clear_buffer then
+        gfx.clear_buffer(active_buf)
+      end
+      local ok_r, r_mod = pcall(require, "super-markdown.render")
+      if ok_r and r_mod and r_mod.is_enabled and r_mod.is_enabled(active_buf) then
+        r_mod.render(active_buf, true)
+      end
+    end
+  end
+
   if buf and vim.api.nvim_buf_is_valid(buf) then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  end
+  vim.schedule(sync_source_buffer_render)
+end
+
+--- Toggle between browser-only (full Neovim window) and side-by-side editor + browser split
+--- @param bufnr? number
+function M.toggle_only(bufnr)
+  if not M.is_terminal_open() then
+    return M.start_only(bufnr)
+  end
+
+  if M.is_only_mode() then
+    -- Restore editable source markdown buffer in a left split
+    local web_cfg = (config.options and config.options.web_preview) or {}
+    local split_width = web_cfg.split_width or 0.5
+    pcall(vim.api.nvim_set_current_win, term_win)
+    vim.cmd("topleft vsplit")
+    local ed_win = vim.api.nvim_get_current_win()
+    if active_buf and vim.api.nvim_buf_is_valid(active_buf) then
+      pcall(vim.api.nvim_win_set_buf, ed_win, active_buf)
+    end
+    local target_w = split_width > 0 and split_width < 1
+      and math.max(40, math.floor(vim.o.columns * split_width))
+      or math.max(40, math.floor(split_width))
+    if term_win and vim.api.nvim_win_is_valid(term_win) then
+      pcall(vim.api.nvim_win_set_width, term_win, target_w)
+    end
+    vim.notify("SuperMarkdown: Restored Editor Split (Side-by-Side Browser)", vim.log.levels.INFO)
+  else
+    -- Hide all other splits so only the browser fills Neovim
+    pcall(vim.api.nvim_set_current_win, term_win)
+    pcall(vim.cmd, "silent! only")
+    vim.notify("SuperMarkdown: Browser-Only Mode (press 'e' or 'o' to restore editor, 'q' to close)", vim.log.levels.INFO)
   end
 end
 
 --- Open a URL inside a Neovim :terminal split using Carbonyl (or configured terminal browser)
 --- @param url string
---- @param opts? table { split?: string, split_width?: number, focus?: boolean, terminal_browser?: string, terminal_browser_args?: string[] }
+--- @param opts? table { split?: string, split_width?: number, focus?: boolean, only?: boolean, terminal_browser?: string, terminal_browser_args?: string[] }
 --- @return boolean opened
 function M.open_in_terminal(url, opts)
   opts = opts or {}
@@ -220,9 +301,15 @@ function M.open_in_terminal(url, opts)
     return false
   end
 
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  local split_mode = opts.only and "only" or (opts.split or web_cfg.split or "vsplit")
+
   -- Reuse existing terminal browser split if already running (the page live-polls /api/state)
   if M.is_terminal_open() then
-    if opts.focus then
+    if split_mode == "only" and not M.is_only_mode() then
+      pcall(vim.api.nvim_set_current_win, term_win)
+      pcall(vim.cmd, "silent! only")
+    elseif opts.focus or split_mode == "only" then
       pcall(vim.api.nvim_set_current_win, term_win)
     end
     return true
@@ -231,8 +318,6 @@ function M.open_in_terminal(url, opts)
   -- Clean up any stale buffer/job handles before opening a fresh split
   M.close_terminal()
 
-  local web_cfg = (config.options and config.options.web_preview) or {}
-  local split_mode = opts.split or web_cfg.split or "vsplit"
   local split_width = opts.split_width or web_cfg.split_width or 0.5
   local source_win = vim.api.nvim_get_current_win()
 
@@ -241,7 +326,11 @@ function M.open_in_terminal(url, opts)
   vim.bo[buf].swapfile = false
 
   local win
-  if split_mode == "float" then
+  if split_mode == "only" then
+    win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+    pcall(vim.cmd, "silent! only")
+  elseif split_mode == "float" then
     local cols = vim.o.columns
     local lines = vim.o.lines
     local w = math.max(40, math.floor(cols * 0.85))
@@ -287,12 +376,7 @@ function M.open_in_terminal(url, opts)
     on_exit = function()
       vim.schedule(function()
         if term_buf == buf then
-          term_job_id = nil
-          if term_win and vim.api.nvim_win_is_valid(term_win) then
-            pcall(vim.api.nvim_win_close, term_win, true)
-          end
-          term_win = nil
-          term_buf = nil
+          M.close_terminal()
         end
       end)
     end,
@@ -320,6 +404,14 @@ function M.open_in_terminal(url, opts)
     M.close_terminal()
   end, { buffer = buf, nowait = true, silent = true, desc = "Close SuperMarkdown Browser Preview" })
 
+  vim.keymap.set("n", "e", function()
+    M.toggle_only()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
+
+  vim.keymap.set("n", "o", function()
+    M.toggle_only()
+  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle Browser-Only vs Side-by-Side Editor" })
+
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = AUGROUP,
     buffer = buf,
@@ -337,8 +429,24 @@ function M.open_in_terminal(url, opts)
     end,
   })
 
-  if not opts.focus and source_win and vim.api.nvim_win_is_valid(source_win) then
+  if split_mode ~= "only" and not opts.focus and source_win and vim.api.nvim_win_is_valid(source_win) then
     pcall(vim.api.nvim_set_current_win, source_win)
+  end
+
+  -- Suppress duplicate inline Mermaid PNG/ASCII renders in the source buffer while the browser preview is open
+  if active_buf and vim.api.nvim_buf_is_valid(active_buf) then
+    local ok_gfx, gfx = pcall(require, "super-markdown.mermaid.graphics")
+    if ok_gfx and gfx and gfx.clear_buffer then
+      gfx.clear_buffer(active_buf)
+    end
+    local ok_r, r_mod = pcall(require, "super-markdown.render")
+    if ok_r and r_mod and r_mod.is_enabled and r_mod.is_enabled(active_buf) then
+      vim.schedule(function()
+        if vim.api.nvim_buf_is_valid(active_buf) then
+          r_mod.render(active_buf, true)
+        end
+      end)
+    end
   end
 
   return true
@@ -676,6 +784,12 @@ function M._build_html()
     let syncEnabled = true;
     let modalZoom = 1.0;
     let diagramIdx = 0;
+    let renderToken = 0;
+    let isPolling = false;
+
+    if (window.mermaid) {
+      mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "loose" });
+    }
 
     function toggleToc() {
       const el = document.getElementById("toc-sidebar");
@@ -747,6 +861,7 @@ function M._build_html()
     }
 
     async function renderMarkdown(md) {
+      const myToken = ++renderToken;
       const el = document.getElementById("content");
       if (!window.marked) {
         el.innerHTML = `<pre>${escapeHtml(md)}</pre>`;
@@ -759,7 +874,7 @@ function M._build_html()
         const language = typeof tokenOrCode === "object" ? (tokenOrCode.lang || "") : (lang || "");
         if (language.trim().toLowerCase() === "mermaid") {
           const id = "mmd-" + (++diagramIdx);
-          return `<div class="mermaid-wrap" data-mermaid-id="${id}"><div class="mermaid" id="${id}">${escapeHtml(text)}</div></div>`;
+          return `<div class="mermaid-wrap" data-mermaid-id="${id}"><div class="sm-mermaid" id="${id}">${escapeHtml(text)}</div></div>`;
         }
         return origCode(tokenOrCode, lang);
       };
@@ -781,13 +896,15 @@ function M._build_html()
         return `<a href="#${id}" style="padding-left:${(lvl - 1) * 12 + 8}px">${escapeHtml(h.textContent)}</a>`;
       }).join("");
 
-      // Render Mermaid SVGs & enable click-to-zoom modal
+      // Render Mermaid SVGs & enable click-to-zoom modal (uses .sm-mermaid so mermaid's auto-loader never double-renders)
       if (window.mermaid) {
-        const nodes = el.querySelectorAll(".mermaid");
+        const nodes = el.querySelectorAll(".sm-mermaid");
         for (const node of nodes) {
+          if (myToken !== renderToken) return;
           try {
             const code = node.textContent;
             const { svg } = await mermaid.render("svg-" + (++diagramIdx), code);
+            if (myToken !== renderToken) return;
             node.innerHTML = svg;
             node.parentElement.onclick = () => {
               modalZoom = 1.0;
@@ -795,6 +912,7 @@ function M._build_html()
               document.getElementById("modal").classList.add("open");
             };
           } catch (err) {
+            if (myToken !== renderToken) return;
             node.innerHTML = `<pre style="color:var(--red);text-align:left;">Mermaid render error: ${escapeHtml(err.message || err)}</pre>`;
           }
         }
@@ -802,6 +920,8 @@ function M._build_html()
     }
 
     async function poll() {
+      if (isPolling) return;
+      isPolling = true;
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
         if (!res.ok) return;
@@ -821,7 +941,10 @@ function M._build_html()
           const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
           window.scrollTo({ top: Math.floor(ratio * maxScroll), behavior: "smooth" });
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        isPolling = false;
+      }
     }
 
     poll();
@@ -1017,6 +1140,12 @@ end
 --- Launch the live web preview explicitly inside a Neovim :terminal split (Carbonyl)
 function M.start_nvim(bufnr, opts)
   opts = vim.tbl_extend("force", opts or {}, { in_nvim = true, open_browser = true })
+  return M.start(bufnr, opts)
+end
+
+--- Launch the live web preview in browser-only mode (fills the entire Neovim window, hiding editor splits)
+function M.start_only(bufnr, opts)
+  opts = vim.tbl_extend("force", opts or {}, { in_nvim = true, split = "only", only = true, focus = true, open_browser = true })
   return M.start(bufnr, opts)
 end
 

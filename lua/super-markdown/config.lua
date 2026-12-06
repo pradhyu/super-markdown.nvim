@@ -182,7 +182,7 @@ M.defaults = {
       args = {}, -- optional extra CLI flags passed to mmdc
       theme = "dark", -- "dark", "light", "auto" (follows vim.o.background), "forest", "neutral", "default"
       background = "auto", -- "auto" (#1e1e2e for dark, #ffffff for light), "transparent", or any CSS hex color
-      scale = 2, -- HiDPI scale factor passed to mmdc -s
+      scale = 3, -- HiDPI scale factor passed to mmdc -s (3 = crisp high-res PNGs)
       width = nil, -- optional pixel width passed to mmdc -w
       height = nil, -- optional pixel height passed to mmdc -H
       config_file = nil, -- optional mermaid JSON config file passed to mmdc -c
@@ -277,7 +277,7 @@ M.defaults = {
     open_in = "nvim",            -- "nvim" (Carbonyl full browser in Neovim split) | "external" (OS browser) | "builtin" (native Neovim split preview)
     terminal_browser = "auto",   -- "auto" (detect carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
-    split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"
+    split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float" | "only" (browser-only full window)
     split_width = 0.5,           -- fraction (0-1) or columns for vsplit
   },
 
@@ -320,6 +320,7 @@ M.defaults = {
     preview_pane = "<leader>mv",
     web_preview = "<leader>mW",
     web_preview_side = "<leader>mB",
+    web_preview_only = "<leader>mO",
     open_vscode = "<leader>mC",
     toggle_editor = "<leader>me",
     reader_mode = "<leader>mV",

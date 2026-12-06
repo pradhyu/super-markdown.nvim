@@ -289,8 +289,11 @@ function M.render_inline(bufnr, ns_id, opts)
 
   local blocks = M.get_blocks(bufnr)
   local active_renderer = M.get_active_renderer()
-  local preview_pane_open = package.loaded["super-markdown.preview_pane"]
-    and package.loaded["super-markdown.preview_pane"].is_open()
+  local pp = package.loaded["super-markdown.preview_pane"]
+  local wp = package.loaded["super-markdown.web_preview"]
+  local preview_pane_open = (pp and pp.is_open and pp.is_open())
+    or (wp and wp.is_terminal_open and wp.is_terminal_open())
+    or false
   local has_mmdc_placements = false
 
   for b_idx, block in ipairs(blocks) do
@@ -330,21 +333,24 @@ function M.render_inline(bufnr, ns_id, opts)
           has_mmdc_placements = true
         end
       else
-        virt_lines = {
-          { { "  󰡷 Rendering Mermaid PNG to .mmdc/ via mmdc...", "SuperMarkdownMermaidReady" } },
-        }
-        mmdc.compile(code, mmdc_opts, function(err, res)
-          if not vim.api.nvim_buf_is_valid(bufnr) then
-            return
-          end
-          if err or not (res and res.png) then
-            vim.notify("SuperMarkdown: " .. tostring(err or "mmdc PNG conversion failed"), vim.log.levels.WARN)
-            return
-          end
-          if M.get_active_renderer() == "mmdc" then
-            M.render_status(bufnr)
-          end
-        end)
+        local prev_err = mmdc.get_error and mmdc.get_error(code, mmdc_opts) or nil
+        if prev_err then
+          virt_lines = {
+            { { "  󰀦 " .. prev_err, "DiagnosticError" } },
+          }
+        else
+          virt_lines = {
+            { { "  󰡷 Rendering Mermaid PNG to .mmdc/ via mmdc...", "SuperMarkdownMermaidReady" } },
+          }
+          mmdc.compile(code, mmdc_opts, function(err, res)
+            if not vim.api.nvim_buf_is_valid(bufnr) then
+              return
+            end
+            if M.get_active_renderer() == "mmdc" then
+              M.render_status(bufnr)
+            end
+          end)
+        end
       end
     else
       virt_lines = diagram_cache[cache_key]

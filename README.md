@@ -73,11 +73,23 @@ Write ```` ```mermaid ```` diagrams and have them **render automatically in line
 - **Terminal Graphics & Floating Preview (`<leader>mp`)**: Pixel-perfect Kitty Graphics Protocol rendering via `kitten icat` inside floating popup windows when high-resolution image preview is desired, with `t` shortcut to toggle between text engines.
 - **Instant SHA-256 Disk Caching**: Compiled diagrams are cached in `~/.cache/nvim/super_markdown/mermaid/`, making subsequent renders instantaneous (0ms).
 
-### 4. Live Synchronized Side Preview Pane
-- **Side-by-Side Read-Only Split (`<leader>mv` / `:SuperMarkdown preview`)**: Opens a dedicated read-only right vertical split previewing the rendered markdown document while you edit the raw source on the left.
-- **Bi-Directional Scroll Synchronization**: Moving in the editor smoothly synchronizes line positions in the preview window and vice-versa.
-- **Reader Mode (`<leader>mV` / `:SuperMarkdown preview reader`)**: Hides fold columns, line numbers, and signs for a serene reading experience.
-- **Toggle Focused Editor Mode (`<leader>me` / `:SuperMarkdown editor`)**: Hides distracting UI elements in the editing buffer to optimize focus.
+### 4. Live Synchronized Side Preview Pane & Full Browser Preview (In-Neovim or External)
+Choose between the **built-in native Neovim split preview** and a **full Chromium browser preview (Mermaid.js + Git Diff)**—and configure your preferred default directly in `setup()`:
+
+- **Built-in Neovim Split Preview (`<leader>mv` / `:SuperMarkdown preview` / `:SuperMarkdown preview_builtin`)**:
+  - Opens a dedicated read-only vertical split previewing the rendered Markdown document (headings, box tables, callouts, syntax-highlighted code blocks, and Mermaid ASCII or `mmdc` PNG diagrams) while you edit raw source on the left.
+  - **Bi-Directional Scroll Synchronization (`<leader>mY` / `:SuperMarkdown scroll_sync`)**: Cycle between `Both`, `Source→Preview`, `Preview→Source`, or `Off`.
+  - **Reader Mode (`<leader>mV` / `:SuperMarkdown reader`)**: Hides the editor split and opens the preview pane + TOC sidebar for distraction-free reading.
+  - **Toggle Editor Split (`<leader>me` / `:SuperMarkdown toggle_editor`)**: Hide or restore the editable source split.
+  - **Interval Auto-Refresh (`<leader>ma` / `:SuperMarkdown auto_refresh`)**: Automatically reloads external / AI-agent file edits.
+- **Full Browser Live Preview Inside Neovim (`<leader>mW` / `<leader>mB` / `:SuperMarkdown web`)**:
+  - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible **TOC outline sidebar**, **Git Diff drawer**, light/dark theme toggle, and live cursor scroll sync.
+  - **In-Neovim `:terminal` Split (`open_in = "nvim"`, default)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
+  - **Browser-Only Mode (`<leader>mO` / `:SuperMarkdown web_only` / `split = "only"`)**: Opens the in-Neovim Carbonyl browser full-window (hiding the editor split) for pure browser reading inside Neovim; press `e` or `o` in Normal mode to bring the editor split back, or `q` to close and return to your Markdown buffer.
+  - **External Browser Mode (`open_in = "external"` or `:SuperMarkdown web_external`)**: Opens the live preview in your OS browser (or a chromeless side-by-side app window via `<leader>mB` / `:SuperMarkdown web_side`).
+  - **Built-in Split Fallback (`open_in = "builtin"`)**: Routes web preview commands directly to the native Neovim split preview pane.
+  - **Runtime Mode Switching**: Switch on the fly with `:SuperMarkdown web_mode [nvim|builtin|external|cycle]`, or invoke a specific target with `:SuperMarkdown web_nvim`, `:SuperMarkdown web_external`, or `:SuperMarkdown preview_builtin`.
+  - **VS Code Handoff (`<leader>mC` / `:SuperMarkdown vscode`)**: Opens the current Markdown file in VS Code at your exact cursor `line:col`.
 
 ### 5. High-Speed TOC Viewer with Telescope Search
 - **Telescope Heading Finder (`<leader>mo`)**:
@@ -116,6 +128,9 @@ Write ```` ```mermaid ```` diagrams and have them **render automatically in line
 - **Table Cell Navigation**: Press `<Tab>` to jump to the next cell and `<S-Tab>` to the previous cell. Pressing `<Tab>` on the last cell automatically adds a new row!
 - **Smart List Continuation**: Pressing `<CR>` in insert mode automatically continues unordered (`- `, `* `, `+ `) and numbered (`1. `) lists.
 - **Smart Link Follow & Paste (`<leader>ml` / `gx`)**: Open URLs in your browser or jump directly to local Markdown notes.
+- **In-Buffer Command Formatter (Bash `\` & PowerShell `` ` ``)**:
+  - Convert long single-line CLI commands inside Markdown code blocks into readable multi-line continuations (`<leader>mcs` / `<leader>mc\` for Bash, ``<leader>mc` `` for PowerShell), join them back into one line (`<leader>mcj`), or toggle (`<leader>mct`).
+- **Interactive Shortcut Help Popup (`:SuperMarkdown help` or `?`)**: Context-aware floating cheat sheet accessible from the editor, TOC sidebar, preview pane, or Mermaid preview.
 
 ### 7. Unified Expand, Collapse & Surround Folding Across All Views
 Folding in `super-markdown.nvim` works like surround text objects—synchronized across all 3 active surfaces: the **TOC Sidebar**, the **Edit Markdown View**, and the **Live Preview Pane**:
@@ -236,9 +251,24 @@ As markdowns have become the **new executable code for specifications written by
   opts = {
     render = {
       enabled = true,
+      auto_render = true, -- live re-render while typing (false = render on save/manual)
+    },
+    -- Choose between built-in Neovim split preview and full browser preview
+    preview_pane = {
+      mode = "builtin",   -- "builtin" (native Neovim split) | "browser" (Carbonyl in Neovim split) | "external" (OS browser)
+      position = "right",
+      width = 0.5,
+    },
+    web_preview = {
+      open_in = "nvim",          -- "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split) | "external" (OS browser)
+      terminal_browser = "auto", -- "auto" (detects carbonyl) | binary name or path
+      terminal_browser_args = {},-- e.g. { "--fps=30", "--zoom=100" }
+      split = "vsplit",          -- "vsplit" | "split" | "tab" | "float" | "only" (browser-only full window)
+      split_width = 0.5,
     },
     mermaid = {
-      theme = "dark", -- "dark", "default", "forest", "neutral"
+      renderer = "auto", -- "auto" | "termaid" | "internal" | "mmdc"
+      theme = "dark",    -- "dark", "default", "forest", "neutral"
     },
     toc = {
       picker = "auto", -- "auto", "telescope", "snacks", or "ui_select"
@@ -267,18 +297,33 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 | Mode | Keymap | Command | Description |
 | :--- | :--- | :--- | :--- |
 | Normal | `<leader>mr` | `:SuperMarkdown toggle` | Toggle in-buffer live rendering |
+| Normal | `<leader>mA` | `:SuperMarkdown auto_render` | Toggle edit auto-render (live vs save/manual) |
+| Normal | `<leader>mY` | `:SuperMarkdown scroll_sync` | Cycle preview scroll sync (`both` / `source` / `preview` / `off`) |
 | Normal | `<leader>mf` | `:SuperMarkdown focus` | Toggle Focus Mode (spotlight active block/section) |
 | Normal | `<leader>msm`| `:SuperMarkdown skim` | Toggle Executive Skim / X-Ray Mode (prose dimmer) |
 | Normal | `<leader>mE` | `:SuperMarkdown eyeball` | Open Interactive Spec Eyeballer & Scorecard HUD |
-| Normal | `<leader>mv` | `:SuperMarkdown preview` | Open synchronized side-by-side preview pane |
-| Normal | `<leader>mV` | `:SuperMarkdown preview reader` | Open full Reader Mode (distraction-free split) |
-| Normal | `<leader>me` | `:SuperMarkdown editor` | Toggle focused editor mode (hide gutter/signs) |
+| Normal | `<leader>mv` | `:SuperMarkdown preview` | Toggle preview pane (respects `preview_pane.mode`: `builtin`, `browser`, or `external`) |
+| Normal | — | `:SuperMarkdown preview_builtin` | Open built-in native Neovim split preview |
+| Normal | `<leader>mW` | `:SuperMarkdown web` | Open live browser preview (respects `web_preview.open_in`: `nvim`, `builtin`, or `external`) |
+| Normal | `<leader>mB` | `:SuperMarkdown web_side` | Open side-by-side live browser preview |
+| Normal | `<leader>mO` | `:SuperMarkdown web_only` / `browser_only` | Open browser-only preview inside Neovim (full window; `e`/`o` restores editor, `q` closes) |
+| Normal | — | `:SuperMarkdown web_nvim` | Open full browser (Carbonyl) inside a Neovim `:terminal` split |
+| Normal | — | `:SuperMarkdown web_external` | Open live browser preview in an external OS browser window |
+| Normal | — | `:SuperMarkdown web_mode [nvim\|builtin\|external\|cycle]` | Switch or cycle `web_preview.open_in` at runtime |
+| Normal | — | `:SuperMarkdown web_stop` | Stop live web preview server and close in-Neovim browser split |
+| Normal | `<leader>mC` | `:SuperMarkdown vscode` | Open current Markdown file in VS Code at cursor `line:col` |
+| Normal | `<leader>mV` | `:SuperMarkdown reader` | Open Reader Mode (preview pane + TOC sidebar, hide editor) |
+| Normal | `<leader>me` | `:SuperMarkdown toggle_editor` | Toggle editable source split visibility |
 | Normal | `<leader>ma` | `:SuperMarkdown auto_refresh` | Toggle live background auto-refresh in preview |
 | Normal | `<leader>mo` | `:SuperMarkdown toc` | Open Table of Contents (Telescope / Picker) |
 | Normal | `<leader>ms` | `:SuperMarkdown toc_sidebar` | Toggle TOC outline sidebar |
 | Normal | `<leader>mp` | `:SuperMarkdown mermaid` | Preview Mermaid diagram under cursor |
 | Normal | `<leader>mm` | `:SuperMarkdown mermaid_toggle` | Toggle/cycle Mermaid renderer on the fly (Termaid ↔ Internal ↔ MMDC PNG) |
 | Normal | — | `:SuperMarkdown mermaid_renderer [auto\|termaid\|internal\|mmdc]` | Switch Mermaid renderer engine (opens interactive picker if no argument) |
+| Normal | — | `:SuperMarkdown mermaid_theme [toggle\|dark\|light\|auto\|...]` | Set or toggle `mmdc` PNG theme |
+| Normal | — | `:SuperMarkdown mermaid_export` / `mermaid_buffer` | Export Mermaid PNGs to `.mmdc/` or open diagram PNG in buffer |
+| Normal | `<leader>mcj` / `mcs` / `mct` | `:SuperMarkdown cmd_join` / `cmd_split` / `cmd_toggle` | Join, split, or toggle multi-line Bash (`\`) / PowerShell (`` ` ``) commands |
+| Normal | — | `:SuperMarkdown help` | Open interactive shortcut reference popup |
 | Normal | `<leader>mx` | `:SuperMarkdown checkbox` | Toggle / cycle checkbox state |
 | Normal | `<leader>mtf`| `:SuperMarkdown table_format`| Auto-format & align Markdown table |
 | Normal | `<leader>ml` | `:SuperMarkdown link` | Follow Markdown link, `#anchor`, or `@impl`/`@test` file |
@@ -336,6 +381,7 @@ require("super-markdown").setup({
 
   render = {
     enabled = true,
+    auto_render = true, -- automatically re-render while typing (false = render on save/manual)
     conceallevel = 2,
     concealcursor = "nc", -- keeps current line concealed in normal/command mode, revealed in insert
     headings = {
@@ -369,6 +415,31 @@ require("super-markdown").setup({
       enabled = true,
       icon = "󰌹 ",
     },
+  },
+
+  -- Live Read-Only Side Preview Pane options
+  preview_pane = {
+    mode = "builtin",          -- "builtin" (native Neovim split) | "browser" (Carbonyl in Neovim split) | "external" (OS browser)
+    position = "right",        -- "left" or "right"
+    width = 0.5,               -- fraction (0.0-1.0) or fixed column count
+    wrap = false,
+    focus_on_open = false,
+    auto_switch_buffer = true,
+    sync_scroll = true,
+    sync_from_source = true,
+    sync_from_preview = true,
+    auto_refresh = true,
+    auto_refresh_interval = 1000,
+  },
+
+  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in Neovim terminal split, external browser, or built-in split)
+  web_preview = {
+    port = 0,                    -- 0 = auto-pick available localhost port
+    open_in = "nvim",            -- "nvim" (Carbonyl full browser in Neovim split) | "builtin" (native Neovim split) | "external" (OS browser)
+    terminal_browser = "auto",   -- "auto" (detects carbonyl) | binary name or path
+    terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
+    split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"
+    split_width = 0.5,           -- fraction (0-1) or columns for vsplit
   },
 
   -- Focus Mode (Spotlight active block, dim others)
@@ -430,6 +501,13 @@ require("super-markdown").setup({
 
   keymaps = {
     toggle_render = "<leader>mr",
+    toggle_auto_render = "<leader>mA",
+    toggle_scroll_sync = "<leader>mY",
+    preview_pane = "<leader>mv",
+    web_preview = "<leader>mW",
+    web_preview_side = "<leader>mB",
+    web_preview_only = "<leader>mO",
+    open_vscode = "<leader>mC",
     toc = "<leader>mo",
     toc_sidebar = "<leader>ms",
     mermaid_preview = "<leader>mp",
@@ -454,6 +532,7 @@ require("super-markdown").setup({
 
 ```bash
 nvim --headless -u NONE -c "luafile tests/run_all.lua"
+nvim --headless -u NONE -c "luafile tests/test_web_preview.lua"
 ```
 
 ---

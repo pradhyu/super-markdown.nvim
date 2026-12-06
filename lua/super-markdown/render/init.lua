@@ -128,7 +128,8 @@ function M.render(bufnr, force)
   local m_opts = (config.options and config.options.mermaid) or {}
   local active_renderer = mermaid.get_active_renderer and mermaid.get_active_renderer() or "internal"
   local pp = package.loaded["super-markdown.preview_pane"]
-  local pp_open = (pp and pp.is_open and pp.is_open()) and true or false
+  local wp = package.loaded["super-markdown.web_preview"]
+  local pp_open = ((pp and pp.is_open and pp.is_open()) or (wp and wp.is_terminal_open and wp.is_terminal_open())) and true or false
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local render_key = string.format(
     "%d:%s:%s:%s:%s:%s",

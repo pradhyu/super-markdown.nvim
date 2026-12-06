@@ -118,7 +118,7 @@ autonumber
     SM->>SM: Hash & Check Cache
     SM->>Term: Stream Kitty Graphics / icat
     Term-->>User: Render Diagram in Float Window
-    Term -- >> SM: testing 
+    Term-->>SM: testing
 ```
 
 ---

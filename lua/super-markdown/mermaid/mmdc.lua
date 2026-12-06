@@ -6,11 +6,39 @@ local M = {}
 local _cached_cmd = nil
 local _cached_available = nil
 local _inflight = {} -- hash -> list of callbacks
+local _failed_hashes = {} -- hash -> concise error message
 
---- Clear cached command detection (e.g. after install or config change)
+--- Clear cached command detection & failed compilation cache (e.g. after install or config change)
 function M.clear_cache()
   _cached_cmd = nil
   _cached_available = nil
+  _failed_hashes = {}
+end
+
+--- Return cached failure message if this exact diagram/options hash already failed to compile
+--- @param mermaid_code string
+--- @param opts table|nil
+--- @return string|nil err
+function M.get_error(mermaid_code, opts)
+  local hash = M.cache_key(mermaid_code, opts)
+  return _failed_hashes[hash]
+end
+
+--- Format raw mmdc/Puppeteer stderr into a concise, actionable single-line message
+local function format_mmdc_error(stderr, code)
+  stderr = vim.trim(stderr or "")
+  if stderr == "" then
+    return "mmdc exited with code " .. tostring(code)
+  end
+  -- Extract Mermaid parse/syntax error line if present
+  local parse_err = stderr:match("(Parse error on line %d+:[^\r\n]*)")
+    or stderr:match("(Syntax error in text[^\r\n]*)")
+    or stderr:match("(Error:%s*[^\r\n]+)")
+  if parse_err then
+    return "mmdc: " .. vim.trim(parse_err)
+  end
+  local first_line = stderr:match("^([^\r\n]+)") or stderr
+  return "mmdc failed: " .. vim.trim(first_line)
 end
 
 --- Ensure cache directory exists and return its path
@@ -21,6 +49,22 @@ local function get_cache_dir()
     vim.fn.mkdir(dir, "p")
   end
   return dir
+end
+
+--- Ensure a default Puppeteer config exists so Chromium runs reliably in containers/sandboxes/Wayland
+local function get_default_puppeteer_config()
+  local dir = get_cache_dir()
+  local path = dir .. "/puppeteer-config.json"
+  if vim.fn.filereadable(path) == 1 then
+    return path
+  end
+  local f = io.open(path, "w")
+  if f then
+    f:write('{"args":["--no-sandbox","--disable-setuid-sandbox","--disable-crash-reporter","--disable-dev-shm-usage"]}\n')
+    f:close()
+    return path
+  end
+  return nil
 end
 
 --- Resolve output directory for rendered PNGs (defaults to `<project_root>/.mmdc`)
@@ -300,7 +344,7 @@ local function resolve_opts(opts)
     theme = cli_theme,
     theme_label = theme_pref,
     background = bg,
-    scale = opts.scale or m_opts.scale or 2,
+    scale = opts.scale or m_opts.scale or 3,
     width = opts.width or m_opts.width,
     height = opts.height or m_opts.height,
     config_file = opts.config_file or m_opts.config_file,
@@ -404,6 +448,12 @@ function M.build_args(mmd_path, png_path, opts)
       table.insert(args, "-p")
       table.insert(args, expanded)
     end
+  else
+    local default_pptr = get_default_puppeteer_config()
+    if default_pptr then
+      table.insert(args, "-p")
+      table.insert(args, default_pptr)
+    end
   end
 
   if type(r.args) == "table" then
@@ -429,6 +479,7 @@ function M.compile(mermaid_code, opts, callback)
 
   local cached_png, hash = M.get_cached_png(mermaid_code, opts)
   if cached_png then
+    _failed_hashes[hash] = nil
     local w, h = graphics.read_png_dimensions(cached_png)
     callback(nil, {
       png = cached_png,
@@ -437,6 +488,11 @@ function M.compile(mermaid_code, opts, callback)
       width = w,
       height = h,
     })
+    return
+  end
+
+  if not (opts and opts.force) and _failed_hashes[hash] then
+    callback(_failed_hashes[hash], nil)
     return
   end
 
@@ -483,6 +539,7 @@ function M.compile(mermaid_code, opts, callback)
         if not renamed then
           pcall(vim.fn.rename, tmp_png, png_path)
         end
+        _failed_hashes[hash] = nil
         local hashes = read_hashes(out_dir)
         hashes[filename] = hash
         write_hashes(out_dir, hashes)
@@ -496,8 +553,8 @@ function M.compile(mermaid_code, opts, callback)
         })
       else
         pcall(os.remove, tmp_png)
-        local stderr = vim.trim(obj.stderr or "")
-        local msg = stderr ~= "" and ("mmdc failed: " .. stderr) or ("mmdc exited with code " .. tostring(obj.code))
+        local msg = format_mmdc_error(obj.stderr, obj.code)
+        _failed_hashes[hash] = msg
         finish(msg, nil)
       end
     end)

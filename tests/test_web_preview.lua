@@ -152,6 +152,35 @@ assert_eq(web.set_open_in("builtin"), "builtin", "set_open_in('builtin') sets bu
 assert_eq(web.set_open_in("cycle"), "external", "set_open_in('cycle') cycles builtin -> external")
 sm.setup({})
 
+-- [Test 3.7] Browser-only mode (full-window in-Neovim browser + toggle editor split + safe close)
+print("\n[Test 3.7] Browser-only mode (full-window in-Neovim browser)")
+assert_eq(type(sm.web_preview_only), "function", "sm.web_preview_only exported")
+assert_eq(type(sm.web_preview_toggle_only), "function", "sm.web_preview_toggle_only exported")
+vim.api.nvim_set_current_buf(bufnr)
+local p3, u3 = web.start_only(bufnr, {
+  terminal_browser = "sh",
+  terminal_browser_args = { "-c", "sleep 2; true" },
+})
+assert_true(p3 ~= nil and u3 ~= nil, "Started server in browser-only mode")
+assert_eq(web.is_terminal_open(), true, "Terminal browser is open in only-mode")
+assert_eq(web.is_only_mode(), true, "is_only_mode() is true (single window in tab)")
+assert_eq(#vim.api.nvim_tabpage_list_wins(0), 1, "Only 1 window visible in browser-only mode")
+
+-- Toggle editor split back on
+web.toggle_only(bufnr)
+assert_eq(web.is_only_mode(), false, "toggle_only() restores side-by-side editor split")
+assert_eq(#vim.api.nvim_tabpage_list_wins(0), 2, "2 windows visible after restoring editor")
+
+-- Toggle back to browser-only
+web.toggle_only(bufnr)
+assert_eq(web.is_only_mode(), true, "toggle_only() returns to browser-only mode")
+assert_eq(#vim.api.nvim_tabpage_list_wins(0), 1, "Back to 1 window in browser-only mode")
+
+-- Closing browser in only-mode safely restores source markdown buffer
+web.stop(true)
+assert_eq(web.is_terminal_open(), false, "Browser closed cleanly from only-mode")
+assert_eq(vim.api.nvim_get_current_buf(), bufnr, "Source markdown buffer restored after closing only-mode browser")
+
 -- [Test 4] WezTerm (Windows & WSL), Kitty & Ghostty terminal graphics detection
 print("\n[Test 4] WezTerm (Windows & WSL) / Kitty / Ghostty image preview detection")
 local mpreview = require("super-markdown.mermaid.preview")

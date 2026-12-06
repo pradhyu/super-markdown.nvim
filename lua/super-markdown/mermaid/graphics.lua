@@ -214,7 +214,7 @@ function M.calc_image_cells(png_path, max_cols, max_rows)
 
   -- Typical monospace terminal cell ratio is ~1:2 (width:height in pixels)
   -- Assume HiDPI PNG (~2x scale), so ~18px per col and ~36px per row
-  local scale = tonumber(mmdc_opts.scale) or 2
+  local scale = tonumber(mmdc_opts.scale) or 3
   local px_per_col = 9 * scale
   local px_per_row = 18 * scale
 
