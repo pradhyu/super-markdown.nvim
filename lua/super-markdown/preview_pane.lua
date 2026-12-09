@@ -2431,6 +2431,125 @@ function M.open(opts)
     end, "Toggle Interval Auto-Refresh (Disk / Visual / Preview / Sidebar)")
     bmap("n", "m", "<Nop>", "Disable accidental mark creation in Preview Pane")
     local km = (config.options and config.options.keymaps) or {}
+    local prefix_lhs = {}
+    do
+      local all_lhs = {}
+      for _, v in pairs(km) do
+        if type(v) == "string" and v ~= "" then
+          table.insert(all_lhs, v)
+        end
+      end
+      for _, a in ipairs(all_lhs) do
+        for _, b in ipairs(all_lhs) do
+          if #b > #a and b:sub(1, #a) == a then
+            prefix_lhs[a] = true
+            break
+          end
+        end
+      end
+    end
+    local function kmap(mode, lhs, rhs, desc)
+      if lhs and lhs ~= "" then
+        local opts = { buffer = preview_buf, silent = true, noremap = true, desc = "SuperMarkdown: " .. desc }
+        if not prefix_lhs[lhs] then
+          opts.nowait = true
+        end
+        vim.keymap.set(mode, lhs, rhs, opts)
+      end
+    end
+    local function preview_source_lnum()
+      local p_cur = (preview_win and vim.api.nvim_win_is_valid(preview_win)) and vim.api.nvim_win_get_cursor(preview_win)[1] or 1
+      return map_preview_to_source(p_cur) or 1
+    end
+    kmap("n", km.toggle_sticky, function()
+      require("super-markdown.sticky").toggle()
+    end, "Toggle Sticky Stacked Headers")
+    kmap("n", km.diff_toggle, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").toggle(source_buf)
+        M.refresh_diff(source_buf)
+      end
+    end, "Toggle Git Spec Change Highlights")
+    kmap("n", km.diff_dashboard, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").open_diff_dashboard(source_buf)
+      end
+    end, "Open Agent Spec Changes & Review HUD")
+    kmap("n", km.diff_split, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").open_diff_split(source_buf)
+      end
+    end, "Toggle Rendered Side-by-Side Git Diff")
+    kmap("n", km.diff_inline, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").toggle_inline_deleted(source_buf)
+        M.refresh_diff(source_buf)
+      end
+    end, "Toggle Inline Previous/Deleted Ghost Lines")
+    kmap("n", km.diff_checkpoint, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").set_checkpoint(source_buf)
+        M.refresh_diff(source_buf)
+      end
+    end, "Set Review Checkpoint ('Since Last Review')")
+    kmap("n", km.diff_base_toggle, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").toggle_base_mode(source_buf)
+        M.refresh_diff(source_buf)
+      end
+    end, "Cycle Diff Base (git Index ➔ HEAD ➔ Checkpoint)")
+    kmap("n", km.diff_base_picker, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").pick_base_ref(source_buf, function()
+          M.refresh_diff(source_buf)
+        end)
+      end
+    end, "Pick Diff Base (Index / HEAD / merge-base / Commit / Checkpoint)")
+    kmap("n", km.diff_changed_only, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").toggle_changed_only(source_buf)
+      end
+    end, "Toggle Changed-Only View (Fold Unchanged Sections)")
+    kmap("n", km.diff_focus_changes, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").focus_changes(source_buf)
+      end
+    end, "Focus ONLY Changes vs HEAD or Branch of Choice")
+    kmap("n", km.hunk_accept, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").accept_hunk_at_cursor(source_buf, preview_source_lnum())
+        M.refresh_diff(source_buf)
+      end
+    end, "Accept & Stage Diff Hunk at Cursor")
+    kmap("n", km.hunk_unstage, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").unstage_hunk_at_cursor(source_buf, preview_source_lnum())
+        M.refresh_diff(source_buf)
+      end
+    end, "Unstage Git Hunk at Cursor Back to Unreviewed Queue")
+    kmap("n", km.hunk_revert, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").revert_hunk_at_cursor(source_buf, preview_source_lnum())
+        M.refresh(true)
+      end
+    end, "Revert Diff Hunk at Cursor to Base")
+    kmap("n", km.section_accept, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").accept_section_at_cursor(source_buf, preview_source_lnum())
+        M.refresh_diff(source_buf)
+      end
+    end, "Accept & Stage All Diff Hunks in Current Section")
+    kmap("n", km.section_revert, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").revert_section_at_cursor(source_buf, preview_source_lnum())
+        M.refresh(true)
+      end
+    end, "Revert All Diff Hunks in Current Section")
+    kmap("n", km.stale_approval_diff, function()
+      if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+        require("super-markdown.spec.diff").open_stale_approval_diff(source_buf, preview_source_lnum())
+      end
+    end, "Inspect Exact Diff Since Section Was Approved")
     if km.auto_refresh and km.auto_refresh ~= "" then
       bmap("n", km.auto_refresh, function()
         M.set_auto_refresh("toggle")

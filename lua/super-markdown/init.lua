@@ -158,9 +158,32 @@ end
 
 function M.setup_buffer_keymaps(bufnr)
   local km = config.options.keymaps
+  -- Do not set `nowait = true` on any keymap LHS that is a strict prefix of another
+  -- configured keymap (e.g. `<leader>md` vs `<leader>md*`), otherwise Neovim / which-key
+  -- executes the prefix immediately and hides all child options.
+  local prefix_lhs = {}
+  local all_lhs = {}
+  for _, v in pairs(km) do
+    if type(v) == "string" and v ~= "" then
+      table.insert(all_lhs, v)
+    end
+  end
+  for _, a in ipairs(all_lhs) do
+    for _, b in ipairs(all_lhs) do
+      if #b > #a and b:sub(1, #a) == a then
+        prefix_lhs[a] = true
+        break
+      end
+    end
+  end
+
   local function bmap(mode, lhs, rhs, desc)
     if lhs and lhs ~= "" then
-      vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, nowait = true, silent = true, desc = "SuperMarkdown: " .. desc })
+      local opts = { buffer = bufnr, silent = true, desc = "SuperMarkdown: " .. desc }
+      if not prefix_lhs[lhs] then
+        opts.nowait = true
+      end
+      vim.keymap.set(mode, lhs, rhs, opts)
     end
   end
 
