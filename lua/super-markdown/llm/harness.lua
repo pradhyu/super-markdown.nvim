@@ -69,6 +69,18 @@ function M.dispatch(prompt, meta)
   local mode = opts.transport or "auto"
   local auto_enter = opts.auto_enter ~= false
 
+  -- Auto-snapshot review checkpoint before AI edits so subsequent diff isolates AI's new round
+  local diff_cfg = (config.options and config.options.diff) or {}
+  if diff_cfg.auto_checkpoint_on_dispatch ~= false then
+    pcall(function()
+      local target_buf = meta.bufnr or vim.api.nvim_get_current_buf()
+      if target_buf and vim.api.nvim_buf_is_valid(target_buf) then
+        local cp = require("super-markdown.spec.checkpoint")
+        cp.set_checkpoint(target_buf, { silent = true })
+      end
+    end)
+  end
+
   local payload = {
     prompt = prompt,
     file = meta.file,

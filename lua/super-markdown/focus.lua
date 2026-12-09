@@ -433,6 +433,80 @@ function M.setup_provider()
       local dim_hl = (config.options and config.options.focus and config.options.focus.dim_hl) or "SuperMarkdownDimmed"
       local prio = (config.options and config.options.focus and config.options.focus.priority) or 250
 
+      -- Special "changes" scope: keep all diff hunks (+ 1 line context) and their section headings bright;
+      -- dim all unchanged lines in the viewport.
+      if cur_scope == "changes" then
+        local ok_df, spec_diff = pcall(require, "super-markdown.spec.diff")
+        local ok_an, analyzer = pcall(require, "super-markdown.spec.analyzer")
+        local hunks = (ok_df and spec_diff.compute_diff and spec_diff.compute_diff(bufnr)) or {}
+        if #hunks == 0 then
+          return
+        end
+        local keep_line = {}
+        local ctx = (config.options and config.options.focus and config.options.focus.changes_context) or 1
+        local total_l = vim.api.nvim_buf_line_count(bufnr)
+        for _, h in ipairs(hunks) do
+          local hs = math.max(1, (h.start_line or 1) - ctx)
+          local he = math.min(total_l, (h.end_line or h.start_line or 1) + ctx)
+          for l = hs, he do
+            keep_line[l] = true
+          end
+        end
+        if ok_an and analyzer and analyzer.analyze then
+          local analysis = analyzer.analyze(bufnr)
+          for _, sec in ipairs((analysis and analysis.sections) or {}) do
+            local sec_has_change = sec.approval_stale == true
+            if not sec_has_change then
+              for _, h in ipairs(hunks) do
+                local hs = h.start_line or 1
+                local he = h.end_line or hs
+                if hs <= sec.end_lnum and he >= sec.lnum then
+                  sec_has_change = true
+                  break
+                end
+              end
+            end
+            if sec_has_change and sec.lnum then
+              keep_line[sec.lnum] = true
+            end
+          end
+        end
+
+        -- Apply dim extmarks to contiguous unchanged spans in [top .. bottom] (0-based)
+        local run_start = nil
+        for row0 = top, bottom do
+          local l1 = row0 + 1
+          if not keep_line[l1] then
+            if not run_start then
+              run_start = row0
+            end
+          else
+            if run_start then
+              pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_ID, run_start, 0, {
+                end_row = row0,
+                end_col = 0,
+                hl_group = dim_hl,
+                hl_eol = true,
+                priority = prio,
+                ephemeral = true,
+              })
+              run_start = nil
+            end
+          end
+        end
+        if run_start then
+          pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_ID, run_start, 0, {
+            end_row = bottom + 1,
+            end_col = 0,
+            hl_group = dim_hl,
+            hl_eol = true,
+            priority = prio,
+            ephemeral = true,
+          })
+        end
+        return
+      end
+
       -- 1. Dim visible lines above the active block [top .. from - 1]
       local top_dim_end = math.min(from - 1, bottom + 1)
       if top < top_dim_end then
@@ -522,7 +596,7 @@ function M.toggle(bufnr, state, scope)
       new_state = true
     elseif state == "off" or state == "disable" then
       new_state = false
-    elseif state == "toc" or state == "root" or state == "section" or state == "block" then
+    elseif state == "toc" or state == "root" or state == "section" or state == "block" or state == "changes" then
       new_state = true
       scope = state
     elseif state == "toggle" then

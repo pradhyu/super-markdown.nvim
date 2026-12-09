@@ -315,7 +315,8 @@ M.defaults = {
   -- Sticky Stacked Headers (Context Stack pinned at top of window while scrolling past headings)
   sticky = {
     enabled = false,      -- optional, enable via config or shortcut (<leader>mH / :SuperMarkdown sticky)
-    max_depth = 3,        -- max stacked parent headers shown at once (1-6)
+    mode = "stack",       -- "stack" (ancestor chain ending with last header) or "last" (compact 1-line last header)
+    max_depth = 3,        -- max stacked parent headers shown at once (1-6; 1 shows only the last header)
     source_win = true,    -- show sticky header stack in markdown editor window
     preview_win = true,   -- show sticky header stack in live preview pane
     show_border = true,   -- show subtle bottom border under stacked headers
@@ -373,6 +374,7 @@ M.defaults = {
     diff_base_toggle = "<leader>mdb",
     diff_base_picker = "<leader>mdB",
     diff_changed_only = "<leader>mD",
+    diff_focus_changes = "<leader>mdF",
     hunk_accept = "<leader>mda",
     hunk_unstage = "<leader>mdu",
     hunk_revert = "<leader>mdx",

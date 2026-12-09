@@ -737,6 +737,14 @@ function M.open_in_vscode(bufnr, opts)
 end
 
 --- Build the JSON payload representing the active Markdown buffer
+local function url_decode(str)
+  if not str then return "" end
+  str = str:gsub("+", " ")
+  return (str:gsub("%%(%x%x)", function(h)
+    return string.char(tonumber(h, 16))
+  end))
+end
+
 local function get_state_payload()
   local bufnr = active_buf
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
@@ -755,12 +763,16 @@ local function get_state_payload()
     tick = vim.api.nvim_buf_get_changedtick(bufnr)
   end
 
-  -- Include git diff summary if available
+  -- Include git diff summary, active base ref, branches, and changed section titles
   local diff_stats = { added = 0, modified = 0, deleted = 0 }
   local diff_hunks = {}
+  local diff_base = "HEAD"
+  local diff_branches = { "HEAD", "index", "merge-base", "checkpoint" }
+  local changed_sections = {}
   local ok_diff, spec_diff = pcall(require, "super-markdown.spec.diff")
   if ok_diff and bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-    local hunks, stats = spec_diff.compute_diff(bufnr)
+    diff_base = (spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or "HEAD"
+    local hunks, stats = spec_diff.compute_diff(bufnr, diff_base)
     diff_stats = stats or diff_stats
     for _, h in ipairs(hunks or {}) do
       table.insert(diff_hunks, {
@@ -770,6 +782,33 @@ local function get_state_payload()
         old_lines = h.old_lines or {},
         new_lines = h.new_lines or {},
       })
+    end
+    if spec_diff.list_git_branches then
+      local seen = { HEAD = true, index = true, ["merge-base"] = true, checkpoint = true }
+      for _, br in ipairs(spec_diff.list_git_branches(bufnr) or {}) do
+        if not seen[br] then
+          seen[br] = true
+          table.insert(diff_branches, br)
+        end
+      end
+    end
+    if spec_diff.get_section_diffs then
+      local ok_an, analyzer = pcall(require, "super-markdown.spec.analyzer")
+      local sec_diffs = spec_diff.get_section_diffs(bufnr, diff_base) or {}
+      local analysis = ok_an and analyzer.analyze and analyzer.analyze(bufnr) or nil
+      for _, sec in ipairs((analysis and analysis.sections) or {}) do
+        local sd = sec_diffs[sec.lnum]
+        if (sd and (sd.added > 0 or sd.modified > 0 or sd.deleted > 0)) or sec.approval_stale then
+          table.insert(changed_sections, {
+            title = sec.title,
+            lnum = sec.lnum,
+            added = sd and sd.added or 0,
+            modified = sd and sd.modified or 0,
+            deleted = sd and sd.deleted or 0,
+            stale = sec.approval_stale == true,
+          })
+        end
+      end
     end
   end
 
@@ -782,12 +821,15 @@ local function get_state_payload()
     cursor_line = active_cursor_line,
     total_lines = math.max(1, #lines),
     markdown = table.concat(lines, "\n"),
+    diff_base = diff_base,
+    diff_branches = diff_branches,
     diff_stats = diff_stats,
     diff_hunks = diff_hunks,
+    changed_sections = changed_sections,
   })
 end
 
---- Build the standalone HTML page with Mermaid.js + Marked + Spec Callouts + Diff Drawer
+--- Build the standalone HTML page with Mermaid.js + Marked + Color Syntax Highlighting + Spec Callouts + Branch Diff Focus
 function M._build_html()
   return [[<!DOCTYPE html>
 <html lang="en">
@@ -797,10 +839,12 @@ function M._build_html()
   <title>SuperMarkdown Live Preview</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js"></script>
   <style>
     :root {
       --bg: #1a1b26;
       --surface: #24283b;
+      --code-bg: #16161e;
       --border: #3b4261;
       --fg: #c0caf5;
       --muted: #787c99;
@@ -809,13 +853,27 @@ function M._build_html()
       --amber: #e0af68;
       --red: #f7768e;
       --purple: #bb9af7;
+      --cyan: #7dcfff;
+      --orange: #ff9e64;
       --add-bg: rgba(158, 206, 106, 0.14);
       --mod-bg: rgba(224, 175, 104, 0.14);
       --del-bg: rgba(247, 118, 142, 0.14);
+      /* Tokyo Night Dark syntax token palette */
+      --syn-kw: #bb9af7;
+      --syn-str: #9ece6a;
+      --syn-num: #ff9e64;
+      --syn-fn: #7aa2f7;
+      --syn-type: #2ac3de;
+      --syn-comment: #565f89;
+      --syn-attr: #73daca;
+      --syn-op: #89ddff;
+      --syn-var: #c0caf5;
+      --syn-tag: #f7768e;
     }
     body.light {
       --bg: #ffffff;
       --surface: #f3f4f6;
+      --code-bg: #f6f8fa;
       --border: #d1d5db;
       --fg: #1f2937;
       --muted: #6b7280;
@@ -824,9 +882,22 @@ function M._build_html()
       --amber: #d97706;
       --red: #dc2626;
       --purple: #7c3aed;
+      --cyan: #0284c7;
+      --orange: #ea580c;
       --add-bg: rgba(22, 163, 74, 0.10);
       --mod-bg: rgba(217, 119, 6, 0.10);
       --del-bg: rgba(220, 38, 38, 0.10);
+      /* GitHub Light syntax token palette */
+      --syn-kw: #cf222e;
+      --syn-str: #0a3069;
+      --syn-num: #0550ae;
+      --syn-fn: #8250df;
+      --syn-type: #953800;
+      --syn-comment: #6e7781;
+      --syn-attr: #116329;
+      --syn-op: #0550ae;
+      --syn-var: #24292f;
+      --syn-tag: #116329;
     }
     * { box-sizing: border-box; }
     body {
@@ -941,9 +1012,48 @@ function M._build_html()
     h1, h2, h3, h4 { color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 1.6em; }
     h3, h4 { border-bottom: none; }
     a { color: var(--accent); }
-    code { background: var(--surface); padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
-    pre { background: var(--surface); padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
-    pre code { background: transparent; padding: 0; }
+    code { background: var(--surface); padding: 2px 6px; border-radius: 4px; font-size: 0.9em; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    pre { background: var(--code-bg); padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); line-height: 1.55; }
+    pre code { background: transparent; padding: 0; font-size: 13px; color: var(--fg); }
+    .code-block { margin: 16px 0; border-radius: 8px; border: 1px solid var(--border); background: var(--code-bg); overflow: hidden; }
+    .code-block-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
+      font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .code-lang-pill { color: var(--cyan); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    .code-block pre { margin: 0; border: none; border-radius: 0; }
+    /* Unified Highlight.js + Built-in Fallback Color Syntax Tokens */
+    .hljs-keyword, .hljs-selector-tag, .hljs-doctag, .tok-kw { color: var(--syn-kw); font-weight: 600; }
+    .hljs-string, .hljs-regexp, .hljs-template-tag, .tok-str { color: var(--syn-str); }
+    .hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .tok-num { color: var(--syn-num); }
+    .hljs-title, .hljs-title.function_, .hljs-section, .tok-fn { color: var(--syn-fn); font-weight: 600; }
+    .hljs-type, .hljs-title.class_, .hljs-built_in, .hljs-class, .tok-type { color: var(--syn-type); }
+    .hljs-comment, .hljs-quote, .tok-comment { color: var(--syn-comment); font-style: italic; }
+    .hljs-attr, .hljs-attribute, .hljs-property, .hljs-params, .tok-attr { color: var(--syn-attr); }
+    .hljs-operator, .hljs-punctuation, .hljs-meta, .tok-op { color: var(--syn-op); }
+    .hljs-variable, .hljs-template-variable, .tok-var { color: var(--syn-var); }
+    .hljs-tag, .hljs-name, .tok-tag { color: var(--syn-tag); }
+    .hljs-addition, .tok-add { color: var(--green); background: var(--add-bg); display: inline-block; width: 100%; }
+    .hljs-deletion, .tok-del { color: var(--red); background: var(--del-bg); display: inline-block; width: 100%; }
+    .mermaid-source-drawer {
+      display: none; text-align: left; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; cursor: auto;
+    }
+    .mermaid-source-drawer.open { display: block; }
+    .mermaid-source-drawer pre { margin: 0; font-size: 12.5px; }
+    #diff-base-select {
+      background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; max-width: 170px;
+    }
+    #diff-base-select:hover { border-color: var(--accent); }
+    .section-changed { border-left: 3px solid var(--amber); padding-left: 12px; }
+    .section-dimmed { display: none !important; }
+    #changes-focus-banner {
+      display: none; margin-bottom: 16px; padding: 10px 14px; border-radius: 8px;
+      background: var(--mod-bg); border: 1px solid var(--amber); color: var(--fg);
+      font-size: 13px; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    #changes-focus-banner.open { display: flex; }
     table { border-collapse: collapse; width: 100%; margin: 16px 0; }
     th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
     th { background: var(--surface); }
@@ -1082,6 +1192,10 @@ function M._build_html()
     </form>
     <div class="controls">
       <span id="diff-badges"></span>
+      <select id="diff-base-select" title="Compare changes against HEAD or another branch" onchange="changeDiffBase(this.value)">
+        <option value="HEAD">vs HEAD</option>
+      </select>
+      <button id="btn-changes-only" onclick="toggleChangesOnly()" title="Focus only changed sections vs selected branch/HEAD">Changes Only</button>
       <button id="btn-toc" onclick="toggleToc()">TOC</button>
       <button id="btn-sync" class="active" onclick="toggleSync()">Sync</button>
       <button id="btn-serif" onclick="toggleSerif()">Aa</button>
@@ -1094,6 +1208,7 @@ function M._build_html()
   <div class="layout">
     <aside id="toc-sidebar"></aside>
     <main>
+      <div id="changes-focus-banner"></div>
       <section id="diff-panel"></section>
       <article id="content">Loading preview...</article>
     </main>
@@ -1114,13 +1229,232 @@ function M._build_html()
     let lastCursor = -1;
     let userTheme = null;
     let syncEnabled = true;
+    let changesOnlyMode = false;
+    let lastDiffBase = "HEAD";
+    let lastChangedSections = [];
     let modalZoom = 1.0;
     let diagramIdx = 0;
     let renderToken = 0;
     let isPolling = false;
 
-    if (window.mermaid) {
-      mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "loose" });
+    function initMermaid(isLight) {
+      if (!window.mermaid) return;
+      const themeVars = isLight
+        ? {
+            background: "#ffffff",
+            primaryColor: "#dbeafe",
+            primaryTextColor: "#1e293b",
+            primaryBorderColor: "#2563eb",
+            secondaryColor: "#ede9fe",
+            secondaryTextColor: "#3b0764",
+            secondaryBorderColor: "#7c3aed",
+            tertiaryColor: "#dcfce7",
+            tertiaryTextColor: "#14532d",
+            tertiaryBorderColor: "#16a34a",
+            lineColor: "#475569",
+            textColor: "#1f2937",
+            noteBkgColor: "#fef3c7",
+            noteTextColor: "#78350f",
+            noteBorderColor: "#d97706",
+            actorBkg: "#dbeafe",
+            actorBorder: "#2563eb",
+            actorTextColor: "#1e293b",
+            clusterBkg: "#f8fafc",
+            clusterBorder: "#94a3b8",
+            edgeLabelBackground: "#ffffff",
+          }
+        : {
+            background: "#1a1b26",
+            primaryColor: "#29355a",
+            primaryTextColor: "#e0e7ff",
+            primaryBorderColor: "#7aa2f7",
+            secondaryColor: "#31244d",
+            secondaryTextColor: "#e9d5ff",
+            secondaryBorderColor: "#bb9af7",
+            tertiaryColor: "#1f3a2e",
+            tertiaryTextColor: "#d9f99d",
+            tertiaryBorderColor: "#9ece6a",
+            lineColor: "#7dcfff",
+            textColor: "#c0caf5",
+            noteBkgColor: "#3b2f1e",
+            noteTextColor: "#fde68a",
+            noteBorderColor: "#e0af68",
+            actorBkg: "#29355a",
+            actorBorder: "#7aa2f7",
+            actorTextColor: "#c0caf5",
+            clusterBkg: "#24283b",
+            clusterBorder: "#565f89",
+            edgeLabelBackground: "#1a1b26",
+          };
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "base",
+        themeVariables: themeVars,
+        securityLevel: "loose",
+      });
+    }
+
+    initMermaid(false);
+
+    function highlightMermaidSource(code) {
+      return code.split("\n").map((line) => {
+        if (/^\s*%%/.test(line)) {
+          return `<span class="tok-comment">${escapeHtml(line)}</span>`;
+        }
+        let html = escapeHtml(line);
+        // Highlight strings
+        html = html.replace(/(&quot;[^&]*?&quot;|"[^"]*?")/g, '<span class="tok-str">$1</span>');
+        // Highlight mermaid keywords
+        html = html.replace(
+          /\b(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|gantt|pie|mindmap|timeline|gitGraph|subgraph|end|participant|actor|Note|over|left of|right of|loop|alt|else|opt|par|and|rect|activate|deactivate|classDef|class|style|linkStyle|click|direction|TB|TD|BT|RL|LR)\b/g,
+          '<span class="tok-kw">$1</span>'
+        );
+        // Highlight arrows and connectors
+        html = html.replace(/(--&gt;|==&gt;|-\.-&gt;|--x|--o|&lt;--&gt;|---|-&gt;|-&gt;&gt;|--&gt;&gt;)/g, '<span class="tok-op">$1</span>');
+        // Highlight node bracket labels & pipes
+        html = html.replace(/(\|[^|]+\|)/g, '<span class="tok-attr">$1</span>');
+        return html;
+      }).join("\n");
+    }
+
+    function fallbackHighlight(code, lang) {
+      const l = (lang || "").trim().toLowerCase();
+      if (l === "mermaid" || l === "mmd") {
+        return highlightMermaidSource(code);
+      }
+      if (l === "diff" || l === "patch") {
+        return code.split("\n").map((line) => {
+          const esc = escapeHtml(line);
+          if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="tok-add">${esc}</span>`;
+          if (line.startsWith("-") && !line.startsWith("---")) return `<span class="tok-del">${esc}</span>`;
+          if (line.startsWith("@@")) return `<span class="tok-kw">${esc}</span>`;
+          return esc;
+        }).join("\n");
+      }
+      // Generic token highlighter (comments, strings, keywords, numbers, functions)
+      const tokenRe = /(\/\/[^\n]*|--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:function|local|return|if|then|else|elseif|end|for|in|do|while|repeat|until|break|and|or|not|nil|true|false|const|let|var|async|await|import|export|from|default|class|extends|new|try|catch|finally|throw|def|elif|pass|with|as|lambda|yield|pub|fn|struct|enum|impl|trait|match|mut|type|interface|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|TABLE|INDEX|ORDER|GROUP|BY|LIMIT)\b|\b\d+(?:\.\d+)?\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\())/g;
+      let out = "";
+      let lastIdx = 0;
+      let m;
+      while ((m = tokenRe.exec(code)) !== null) {
+        if (m.index > lastIdx) out += escapeHtml(code.slice(lastIdx, m.index));
+        const tok = m[0];
+        let cls = "tok-var";
+        if (tok.startsWith("//") || tok.startsWith("--") || tok.startsWith("#") || tok.startsWith("/*")) cls = "tok-comment";
+        else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) cls = "tok-str";
+        else if (/^\d/.test(tok)) cls = "tok-num";
+        else if (m[1]) cls = "tok-fn";
+        else cls = "tok-kw";
+        out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+        lastIdx = tokenRe.lastIndex;
+      }
+      if (lastIdx < code.length) out += escapeHtml(code.slice(lastIdx));
+      return out;
+    }
+
+    function highlightCode(code, lang) {
+      const cleanLang = (lang || "").trim().toLowerCase();
+      if (cleanLang === "mermaid" || cleanLang === "mmd") {
+        return highlightMermaidSource(code);
+      }
+      if (window.hljs) {
+        try {
+          if (cleanLang && hljs.getLanguage(cleanLang)) {
+            return hljs.highlight(code, { language: cleanLang, ignoreIllegals: true }).value;
+          }
+          const auto = hljs.highlightAuto(code);
+          if (auto && auto.value) return auto.value;
+        } catch (_) {}
+      }
+      return fallbackHighlight(code, cleanLang);
+    }
+
+    function copyCodeBlock(btn) {
+      const codeEl = btn.closest(".code-block")?.querySelector("code");
+      if (!codeEl) return;
+      const text = codeEl.textContent || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+        }).catch(() => {});
+      }
+    }
+
+    function syncBranchSelector(branches, activeBase) {
+      const sel = document.getElementById("diff-base-select");
+      if (!sel || !Array.isArray(branches)) return;
+      const list = branches.slice();
+      if (activeBase && !list.includes(activeBase)) list.unshift(activeBase);
+      const curOpts = Array.from(sel.options).map(o => o.value).join("|");
+      const nextOpts = list.join("|");
+      if (curOpts !== nextOpts) {
+        sel.innerHTML = list.map((b) => `<option value="${escapeHtml(b)}">vs ${escapeHtml(b)}</option>`).join("");
+      }
+      if (activeBase) sel.value = activeBase;
+    }
+
+    async function changeDiffBase(ref) {
+      if (!ref) return;
+      try {
+        await fetch("/api/diff_base?ref=" + encodeURIComponent(ref), { method: "POST", cache: "no-store" });
+        lastKey = "";
+        await poll();
+      } catch (_) {}
+    }
+
+    function toggleChangesOnly() {
+      changesOnlyMode = !changesOnlyMode;
+      document.getElementById("btn-changes-only").classList.toggle("active", changesOnlyMode);
+      applyChangesOnlyView(lastChangedSections, lastDiffBase);
+    }
+
+    function applyChangesOnlyView(changedSections, baseRef) {
+      const content = document.getElementById("content");
+      const banner = document.getElementById("changes-focus-banner");
+      if (!content || !banner) return;
+
+      const changedTitles = new Set((changedSections || []).map(s => (s.title || "").trim().toLowerCase()));
+      const children = Array.from(content.children);
+      let currentChanged = false;
+      let hasAnyHeading = false;
+      let hiddenSections = 0;
+      let shownSections = 0;
+      let firstChangedEl = null;
+
+      children.forEach((node) => {
+        const tag = node.tagName ? node.tagName.toLowerCase() : "";
+        const isHeading = /^h[1-6]$/.test(tag);
+        if (isHeading) {
+          hasAnyHeading = true;
+          const title = (node.textContent || "").trim().toLowerCase();
+          currentChanged = changedTitles.has(title);
+          if (currentChanged) {
+            shownSections++;
+            if (!firstChangedEl) firstChangedEl = node;
+          } else {
+            hiddenSections++;
+          }
+        }
+        node.classList.toggle("section-changed", currentChanged && changedTitles.size > 0);
+        if (changesOnlyMode && hasAnyHeading && changedTitles.size > 0) {
+          node.classList.toggle("section-dimmed", !currentChanged);
+        } else {
+          node.classList.remove("section-dimmed");
+        }
+      });
+
+      if (changesOnlyMode) {
+        banner.classList.add("open");
+        if (changedTitles.size === 0) {
+          banner.innerHTML = `<span>No changed sections compared to <strong>${escapeHtml(baseRef || "HEAD")}</strong>.</span><button onclick="toggleChangesOnly()">Show All</button>`;
+        } else {
+          banner.innerHTML = `<span>Focusing <strong>${shownSections}</strong> changed section(s) vs <strong>${escapeHtml(baseRef || "HEAD")}</strong> (${hiddenSections} unchanged hidden)</span><button onclick="toggleChangesOnly()">Show All</button>`;
+          if (firstChangedEl) firstChangedEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      } else {
+        banner.classList.remove("open");
+      }
     }
 
     function toggleToc() {
@@ -1328,9 +1662,7 @@ function M._build_html()
 
     function applyTheme(t) {
       document.body.classList.toggle("light", t === "light");
-      if (window.mermaid) {
-        mermaid.initialize({ startOnLoad: false, theme: t === "light" ? "default" : "dark", securityLevel: "loose" });
-      }
+      initMermaid(t === "light");
     }
     function toggleTheme() {
       const next = document.body.classList.contains("light") ? "dark" : "light";
@@ -1359,19 +1691,20 @@ function M._build_html()
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
-    function renderDiffPanel(stats, hunks) {
+    function renderDiffPanel(stats, hunks, baseRef) {
+      const refLabel = baseRef || "HEAD";
       const badges = document.getElementById("diff-badges");
       const total = (stats.added || 0) + (stats.modified || 0) + (stats.deleted || 0);
       badges.innerHTML = total > 0
         ? `<span class="badge b-add">+${stats.added}</span> <span class="badge b-mod">~${stats.modified}</span> <span class="badge b-del">-${stats.deleted}</span>`
-        : `<span style="color:var(--muted)">In sync with HEAD</span>`;
+        : `<span style="color:var(--muted)">In sync with ${escapeHtml(refLabel)}</span>`;
 
       const panel = document.getElementById("diff-panel");
       if (!hunks || hunks.length === 0) {
-        panel.innerHTML = `<div style="color:var(--muted)">No uncommitted changes against HEAD.</div>`;
+        panel.innerHTML = `<div style="color:var(--muted)">No changes compared to ${escapeHtml(refLabel)}.</div>`;
         return;
       }
-      panel.innerHTML = `<div style="font-weight:600;margin-bottom:8px;">Changes vs HEAD</div>` + hunks.map((h, i) => {
+      panel.innerHTML = `<div style="font-weight:600;margin-bottom:8px;">Changes vs ${escapeHtml(refLabel)}</div>` + hunks.map((h, i) => {
         const dels = (h.old_lines || []).map(l => `<div class="diff-line diff-del">- ${escapeHtml(l)}</div>`).join("");
         const adds = (h.new_lines || []).map(l => `<div class="diff-line diff-add">+ ${escapeHtml(l)}</div>`).join("");
         return `<div class="diff-hunk"><div style="color:var(--muted);margin-bottom:4px;">Hunk #${i + 1} (${h.type}) at line ${h.start_line}</div>${dels}${adds}</div>`;
@@ -1386,15 +1719,17 @@ function M._build_html()
         return;
       }
       const renderer = new marked.Renderer();
-      const origCode = renderer.code.bind(renderer);
       renderer.code = function(tokenOrCode, lang) {
         const text = typeof tokenOrCode === "object" ? tokenOrCode.text : tokenOrCode;
         const language = typeof tokenOrCode === "object" ? (tokenOrCode.lang || "") : (lang || "");
-        if (language.trim().toLowerCase() === "mermaid") {
+        const cleanLang = language.trim().toLowerCase();
+        if (cleanLang === "mermaid") {
           const id = "mmd-" + (++diagramIdx);
           return `<div class="mermaid-wrap" data-mermaid-id="${id}"><div class="sm-mermaid" id="${id}">${escapeHtml(text)}</div></div>`;
         }
-        return origCode(tokenOrCode, lang);
+        const highlighted = highlightCode(text, cleanLang);
+        const langLabel = cleanLang || "code";
+        return `<div class="code-block"><div class="code-block-header"><span class="code-lang-pill">${escapeHtml(langLabel)}</span><button onclick="copyCodeBlock(this)">Copy</button></div><pre><code class="hljs language-${escapeHtml(langLabel)}">${highlighted}</code></pre></div>`;
       };
       el.innerHTML = marked.parse(md, { renderer, gfm: true, breaks: false });
 
@@ -1456,9 +1791,17 @@ function M._build_html()
             const btnFit = document.createElement("button");
             btnFit.textContent = "Fit";
             btnFit.title = "Fit to container";
+            const btnSource = document.createElement("button");
+            btnSource.textContent = "</> Source";
+            btnSource.title = "Toggle color-highlighted Mermaid source code";
             const btnExpand = document.createElement("button");
             btnExpand.textContent = "⤢ Expand";
             btnExpand.title = "Open full-screen zoom & pan viewer";
+
+            const srcDrawer = document.createElement("div");
+            srcDrawer.className = "mermaid-source-drawer";
+            srcDrawer.innerHTML = `<pre><code class="hljs language-mermaid">${highlightMermaidSource(code)}</code></pre>`;
+            srcDrawer.onclick = (e) => e.stopPropagation();
 
             const setInlineZoom = (z) => {
               inlineZoom = Math.max(0.25, Math.min(8.0, z));
@@ -1473,10 +1816,16 @@ function M._build_html()
               const cw = Math.max(360, wrap.clientWidth - 40);
               setInlineZoom(computeFitZoom(baseW, baseH, cw, maxInlineH, 1.8));
             };
+            btnSource.onclick = (e) => {
+              e.stopPropagation();
+              srcDrawer.classList.toggle("open");
+              btnSource.classList.toggle("active", srcDrawer.classList.contains("open"));
+            };
             btnExpand.onclick = (e) => { e.stopPropagation(); openModalWithElement(svgEl); };
             toolbar.onclick = (e) => e.stopPropagation();
-            toolbar.append(btnOut, lbl, btnIn, btnFit, btnExpand);
+            toolbar.append(btnOut, lbl, btnIn, btnFit, btnSource, btnExpand);
             wrap.insertBefore(toolbar, node);
+            wrap.appendChild(srcDrawer);
 
             setInlineZoom(inlineZoom);
             wrap.onclick = () => openModalWithElement(svgEl);
@@ -1495,14 +1844,20 @@ function M._build_html()
         const res = await fetch("/api/state", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
-        const key = `${data.filename}:${data.version}:${data.tick}:${userTheme || data.theme}`;
+        const diffBase = data.diff_base || "HEAD";
+        const diffCount = (data.diff_hunks || []).length;
+        const key = `${data.filename}:${data.version}:${data.tick}:${userTheme || data.theme}:${diffBase}:${diffCount}`;
+        syncBranchSelector(data.diff_branches || [], diffBase);
         if (key !== lastKey) {
           lastKey = key;
+          lastDiffBase = diffBase;
+          lastChangedSections = data.changed_sections || [];
           document.getElementById("filename").textContent = data.filename;
           document.title = data.filename + " — SuperMarkdown";
           applyTheme(userTheme || data.theme);
-          renderDiffPanel(data.diff_stats || {}, data.diff_hunks || []);
+          renderDiffPanel(data.diff_stats || {}, data.diff_hunks || [], diffBase);
           await renderMarkdown(data.markdown || "");
+          applyChangesOnlyView(lastChangedSections, diffBase);
         }
         if (syncEnabled && typeof data.cursor_line === "number" && data.cursor_line !== lastCursor) {
           lastCursor = data.cursor_line;
@@ -1673,11 +2028,26 @@ function M.start(bufnr, opts)
       end
       req_buf = req_buf .. chunk
       if req_buf:find("\r\n\r\n", 1, true) then
-        local path = req_buf:match("^%u+%s+([^%s%?]+)") or "/"
+        local raw_target = req_buf:match("^%u+%s+([^%s]+)") or "/"
+        local path, query = raw_target:match("^([^%?]+)%??(.*)$")
+        path = path or "/"
         vim.schedule(function()
           local resp
           if path == "/api/state" then
             resp = http_response("200 OK", "application/json", get_state_payload())
+          elseif path == "/api/diff_base" then
+            local ref_enc = (query or ""):match("ref=([^&]+)")
+            local ref = url_decode(ref_enc)
+            if ref ~= "" then
+              local target_buf = (active_buf and vim.api.nvim_buf_is_valid(active_buf)) and active_buf or vim.api.nvim_get_current_buf()
+              pcall(function()
+                local spec_diff = require("super-markdown.spec.diff")
+                spec_diff.invalidate_cache(target_buf)
+                spec_diff.render(target_buf, { base_ref = ref })
+              end)
+              active_version = active_version + 1
+            end
+            resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, base_ref = ref }))
           elseif path == "/api/close" then
             resp = http_response("200 OK", "application/json", '{"closed":true}')
             vim.schedule(function()

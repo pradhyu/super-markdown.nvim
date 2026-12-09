@@ -18,8 +18,11 @@ function M.get_status(bufnr)
   end
 
   local tick = vim.b[bufnr].changedtick or 0
+  local ok_df, diff_mod = pcall(require, "super-markdown.spec.diff")
+  local diff_on = (ok_df and diff_mod.is_enabled and diff_mod.is_enabled(bufnr)) or false
+  local base_ref = (ok_df and diff_mod.get_base_mode and diff_mod.get_base_mode(bufnr)) or ""
   local cached = cache[bufnr]
-  if cached and cached.tick == tick and cached.skim == skim.is_enabled(bufnr) then
+  if cached and cached.tick == tick and cached.skim == skim.is_enabled(bufnr) and cached.diff_on == diff_on and cached.base_ref == base_ref then
     return cached.text
   end
 
@@ -49,6 +52,17 @@ function M.get_status(bufnr)
     table.insert(parts, string.format("󰋽 %d", t.question))
   end
 
+  if diff_on and ok_df and diff_mod.compute_diff then
+    local hunks = diff_mod.compute_diff(bufnr, base_ref) or {}
+    local staged = diff_mod.get_staged_summary and diff_mod.get_staged_summary(bufnr) or nil
+    local base_lbl = (base_ref == "index") and "Idx" or base_ref
+    if staged and staged.hunk_count > 0 and base_ref == "index" then
+      table.insert(parts, string.format("󰜥 %s:%d/%d", base_lbl, #hunks, #hunks + staged.hunk_count))
+    else
+      table.insert(parts, string.format("󰜥 %s:%d", base_lbl, #hunks))
+    end
+  end
+
   if skim.is_enabled(bufnr) then
     table.insert(parts, "[SKIM]")
   end
@@ -57,6 +71,8 @@ function M.get_status(bufnr)
   cache[bufnr] = {
     tick = tick,
     skim = skim.is_enabled(bufnr),
+    diff_on = diff_on,
+    base_ref = base_ref,
     text = result,
   }
 

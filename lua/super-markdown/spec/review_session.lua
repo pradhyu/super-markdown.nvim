@@ -82,8 +82,8 @@ local function render_cockpit()
   end
 
   table.insert(lines, "─────────────────────────────────────────────────────────────────────────────")
-  table.insert(lines, " [a] Approve   [r] Request Changes   [?] Ask Agent   [c] Comment   [x] Export")
-  table.insert(lines, " [n/j] Next    [p/k] Previous        [o] Focus Source              [Esc/q] Close")
+  table.insert(lines, " [a] Approve  [A] Stage Sec  [r] Request Changes  [?] Ask Agent  [c] Comment")
+  table.insert(lines, " [n/j] Next   [p/k] Prev     [f] Changed-Only     [b] Base       [d] AI  [q] Close")
 
   vim.bo[session_buf].modifiable = true
   vim.api.nvim_buf_set_lines(session_buf, 0, -1, false, lines)
@@ -144,6 +144,9 @@ local function render_cockpit()
   hl_pattern(3, "%d+%s+blockers%s+%[!%]", "SuperMarkdownCalloutCaution")
   hl_pattern(3, "󰌾%s+Security/DB%s+Hazards", "SuperMarkdownRiskHigh")
   hl_pattern(3, "•", "SuperMarkdownDivider")
+  hl_pattern(3, "index:", "Comment")
+  hl_pattern(3, "HEAD:", "Comment")
+  hl_pattern(3, "since%-review:", "Comment")
   hl_pattern(3, "git:", "Comment")
   hl_pattern(3, "%+%d+", "SuperMarkdownReviewDiffAdd")
   hl_pattern(3, "~%d+", "SuperMarkdownReviewDiffMod")
@@ -352,7 +355,16 @@ function M.start(bufnr)
   end
 
   local function toggle_base()
-    diff_mod.toggle_base_mode(source_buf)
+    diff_mod.pick_base_ref(source_buf, function()
+      reload_sections()
+      render_cockpit()
+    end)
+  end
+
+  local function stage_section()
+    local sec = sections_cache[cur_sec_idx]
+    if not sec then return end
+    diff_mod.accept_section_at_cursor(source_buf, sec.lnum)
     reload_sections()
     render_cockpit()
   end
@@ -372,6 +384,7 @@ function M.start(bufnr)
   vim.keymap.set("n", "p", prev_sec, bopts)
   vim.keymap.set("n", "k", prev_sec, bopts)
   vim.keymap.set("n", "a", approve_current, bopts)
+  vim.keymap.set("n", "A", stage_section, bopts)
   vim.keymap.set("n", "r", reject_current, bopts)
   vim.keymap.set("n", "?", ask_agent, bopts)
   vim.keymap.set("n", "Q", ask_agent, bopts)

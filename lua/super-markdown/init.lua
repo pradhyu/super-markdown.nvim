@@ -219,10 +219,16 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.diff_split, M.diff_split, "Toggle Rendered Side-by-Side Git Diff")
   bmap("n", km.diff_inline, M.diff_inline_toggle, "Toggle Inline Previous/Deleted Ghost Lines")
   bmap("n", km.diff_checkpoint, M.diff_checkpoint, "Set Review Checkpoint ('Since Last Review')")
-  bmap("n", km.diff_base_toggle, M.diff_base_toggle, "Toggle Diff Base (git HEAD ↔ Review Checkpoint)")
+  bmap("n", km.diff_base_toggle, M.diff_base_toggle, "Cycle Diff Base (git Index ➔ HEAD ➔ Checkpoint)")
+  bmap("n", km.diff_base_picker, M.diff_base_picker, "Pick Diff Base (Index / HEAD / merge-base / Commit / Checkpoint)")
   bmap("n", km.diff_changed_only, M.diff_changed_only, "Toggle Changed-Only View (Fold Unchanged Sections)")
-  bmap("n", km.hunk_accept, M.hunk_accept, "Accept Diff Hunk at Cursor into Checkpoint")
+  bmap("n", km.diff_focus_changes, M.diff_focus_changes, "Focus ONLY Changes vs HEAD or Branch of Choice")
+  bmap("n", km.hunk_accept, M.hunk_accept, "Accept & Stage Diff Hunk at Cursor (Git Index / Checkpoint)")
+  bmap("n", km.hunk_unstage, M.hunk_unstage, "Unstage Git Hunk at Cursor Back to Unreviewed Queue")
   bmap("n", km.hunk_revert, M.hunk_revert, "Revert Diff Hunk at Cursor to Base")
+  bmap("n", km.section_accept, M.section_accept, "Accept & Stage All Diff Hunks in Current Section")
+  bmap("n", km.section_revert, M.section_revert, "Revert All Diff Hunks in Current Section")
+  bmap("n", km.stale_approval_diff, M.stale_approval_diff, "Inspect Exact Diff Since Section Was Approved")
   bmap({ "n", "v" }, km.harness_ask, M.harness_ask, "Ask AI Harness to Change Selection / Section / Hunk")
   bmap("n", km.harness_send_directives, M.harness_send_directives, "Send All Pending Review Directives to AI Harness")
   bmap("n", km.next_change, M.next_change, "Jump to Next Changed Line")
@@ -428,9 +434,16 @@ M.diff_inline_toggle = spec_diff.toggle_inline_deleted
 M.diff_checkpoint = spec_diff.set_checkpoint
 M.diff_checkpoint_clear = spec_diff.clear_checkpoint
 M.diff_base_toggle = spec_diff.toggle_base_mode
+M.diff_base_picker = spec_diff.pick_base_ref
 M.diff_changed_only = spec_diff.toggle_changed_only
+M.diff_focus_changes = spec_diff.focus_changes
+M.focus_changes = spec_diff.focus_changes
 M.hunk_accept = spec_diff.accept_hunk_at_cursor
+M.hunk_unstage = spec_diff.unstage_hunk_at_cursor
 M.hunk_revert = spec_diff.revert_hunk_at_cursor
+M.section_accept = spec_diff.accept_section_at_cursor
+M.section_revert = spec_diff.revert_section_at_cursor
+M.stale_approval_diff = spec_diff.open_stale_approval_diff
 M.harness_ask = function(bufnr, opts) require("super-markdown.llm.harness").prompt_change(bufnr, opts) end
 M.harness_send_directives = function(bufnr) return require("super-markdown.llm.harness").send_pending_directives(bufnr) end
 M.next_change = spec_nav.jump_next_change
@@ -478,6 +491,7 @@ M.zen = zen.toggle
 M.statusline = statusline.get_status
 M.sticky = sticky.toggle
 M.sticky_toggle = sticky.toggle
+M.sticky_mode = sticky.set_mode
 M.sticky_enable = sticky.enable
 M.sticky_disable = sticky.disable
 M.is_sticky_enabled = sticky.is_enabled

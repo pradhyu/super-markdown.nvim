@@ -65,8 +65,10 @@ local subcommands = {
   toc_sidebar_pos = function(args) require("super-markdown").toc_sidebar_pos(args and args[2]) end,
   toc_top = function(args) require("super-markdown").set_scroll_to_top(args and args[2]) end,
   scroll_to_top = function(args) require("super-markdown").set_scroll_to_top(args and args[2]) end,
-  sticky = function() require("super-markdown").sticky_toggle() end,
-  sticky_toggle = function() require("super-markdown").sticky_toggle() end,
+  sticky = function(args) require("super-markdown").sticky_toggle(args and args[2]) end,
+  sticky_toggle = function(args) require("super-markdown").sticky_toggle(args and args[2]) end,
+  sticky_last = function() require("super-markdown").sticky_mode("last") end,
+  sticky_stack = function() require("super-markdown").sticky_mode("stack") end,
   sticky_enable = function() require("super-markdown").sticky_enable() end,
   sticky_disable = function() require("super-markdown").sticky_disable() end,
   mermaid = function() require("super-markdown").mermaid_preview() end,
@@ -115,9 +117,24 @@ local subcommands = {
   checkpoint = function() require("super-markdown").diff_checkpoint() end,
   checkpoint_clear = function() require("super-markdown").diff_checkpoint_clear() end,
   diff_base = function() require("super-markdown").diff_base_toggle() end,
-  changed_only = function() require("super-markdown").diff_changed_only() end,
+  diff_base_picker = function() require("super-markdown").diff_base_picker() end,
+  diff_pick_base = function() require("super-markdown").diff_base_picker() end,
+  changed_only = function(args)
+    if args and args[2] then
+      require("super-markdown").diff_focus_changes(nil, args[2])
+    else
+      require("super-markdown").diff_changed_only()
+    end
+  end,
+  focus_changes = function(args) require("super-markdown").diff_focus_changes(nil, args and args[2]) end,
   hunk_accept = function() require("super-markdown").hunk_accept() end,
+  hunk_stage = function() require("super-markdown").hunk_accept() end,
+  hunk_unstage = function() require("super-markdown").hunk_unstage() end,
   hunk_revert = function() require("super-markdown").hunk_revert() end,
+  section_accept = function() require("super-markdown").section_accept() end,
+  section_stage = function() require("super-markdown").section_accept() end,
+  section_revert = function() require("super-markdown").section_revert() end,
+  stale_diff = function() require("super-markdown").stale_approval_diff() end,
   ask_ai = function(args)
     local instr = args and args[2] and table.concat(args, " ", 2) or nil
     require("super-markdown").harness_ask(nil, instr and { instruction = instr } or nil)
@@ -210,7 +227,31 @@ end, {
         end
         return matches
       elseif sub == "focus" or sub == "focus_toggle" then
-        local opts = { "toggle", "on", "off", "toc", "root", "section", "block" }
+        local opts = { "toggle", "on", "off", "toc", "root", "section", "block", "changes" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "sticky" or sub == "sticky_toggle" then
+        local opts = { "last", "stack", "on", "off" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "focus_changes" or sub == "changed_only" or sub == "diff" or sub == "diff_split" or sub == "diff_hud" then
+        local opts = { "HEAD", "index", "merge-base", "checkpoint", "off" }
+        local ok_df, spec_diff = pcall(require, "super-markdown.spec.diff")
+        if ok_df and spec_diff.list_git_branches then
+          for _, br in ipairs(spec_diff.list_git_branches() or {}) do
+            table.insert(opts, br)
+          end
+        end
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then

@@ -49,7 +49,15 @@ function M.resolve_markdown_buf(bufnr)
   return bufnr
 end
 
-local headings_cache = {} -- bufnr -> { tick = number, diff_on = boolean, headings = table }
+local headings_cache = {} -- bufnr -> { tick = number, diff_on = boolean, base_ref = string, headings = table }
+
+function M.invalidate_cache(bufnr)
+  if bufnr then
+    headings_cache[bufnr] = nil
+  else
+    headings_cache = {}
+  end
+end
 
 function M.get_headings(bufnr)
   bufnr = M.resolve_markdown_buf(bufnr)
@@ -59,9 +67,10 @@ function M.get_headings(bufnr)
 
   local ok_df, diff_mod = pcall(require, "super-markdown.spec.diff")
   local diff_on = (ok_df and diff_mod.is_enabled and diff_mod.is_enabled(bufnr)) or false
+  local base_ref = (ok_df and diff_mod.get_base_mode and diff_mod.get_base_mode(bufnr)) or ""
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local cached = headings_cache[bufnr]
-  if cached and cached.tick == tick and cached.diff_on == diff_on then
+  if cached and cached.tick == tick and cached.diff_on == diff_on and cached.base_ref == base_ref then
     return cached.headings
   end
 
@@ -122,12 +131,16 @@ function M.get_headings(bufnr)
             table.insert(parts, "󰜥 " .. table.concat(d_parts, " "))
           end
 
-          -- Human approval / revision status
-          local next_line = lines[lnum + 1] or ""
-          if next_line:match("^>%s*%[!APPROVED%]") then
-            table.insert(parts, "󰄵 APPROVED")
-          elseif next_line:match("^>%s*%[!REJECTED%]") then
-            table.insert(parts, "󰀦 REVISION")
+          -- Human approval / revision status (including Approval Drift)
+          if sec.approval_stale then
+            table.insert(parts, "󰀦 STALE")
+          else
+            local next_line = lines[lnum + 1] or ""
+            if next_line:match("^>%s*%[!APPROVED%]") then
+              table.insert(parts, "󰄵 APPROVED")
+            elseif next_line:match("^>%s*%[!REJECTED%]") then
+              table.insert(parts, "󰀦 REVISION")
+            end
           end
 
           if #parts > 0 then
@@ -151,7 +164,7 @@ function M.get_headings(bufnr)
     end
   end
 
-  headings_cache[bufnr] = { tick = tick, diff_on = diff_on, headings = headings }
+  headings_cache[bufnr] = { tick = tick, diff_on = diff_on, base_ref = base_ref, headings = headings }
   return headings
 end
 

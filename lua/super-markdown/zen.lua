@@ -29,6 +29,13 @@ function M.toggle()
     pcall(vim.cmd, "wincmd |")
     vim.notify("SuperMarkdown: Reading Focus Zoomed 󰍔 (press <leader>mz or :SuperMarkdown zen to restore)", vim.log.levels.INFO)
   end
+
+  pcall(function()
+    local sticky = require("super-markdown.sticky")
+    if sticky.is_enabled() then
+      sticky.update_all()
+    end
+  end)
 end
 
 function M.is_active()

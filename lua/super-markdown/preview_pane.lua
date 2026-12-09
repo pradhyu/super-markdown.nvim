@@ -1318,6 +1318,9 @@ function M.refresh(force)
     end)
   end
 
+  -- Mirror active diff highlights, signs & ghost lines into the compiled preview buffer
+  M.refresh_diff(source_buf)
+
   local cur_win = vim.api.nvim_get_current_win()
   local s_win = nil
   if source_win and vim.api.nvim_win_is_valid(source_win) and vim.api.nvim_win_get_buf(source_win) == source_buf then
@@ -1328,6 +1331,31 @@ function M.refresh(force)
   elseif cur_win == preview_win then
     M.sync_from_preview()
   end
+
+  pcall(function()
+    local sticky = require("super-markdown.sticky")
+    if sticky.is_enabled() then
+      sticky.update_all()
+    end
+  end)
+end
+
+--- Refresh diff overlay mirrored into the Live Preview Pane (for Reader Mode / Side Preview review)
+--- @param bufnr? number
+function M.refresh_diff(bufnr)
+  if not (M.is_open() and preview_buf and vim.api.nvim_buf_is_valid(preview_buf)) then
+    return
+  end
+  local sbuf = bufnr or source_buf
+  if not (sbuf and sbuf == source_buf and vim.api.nvim_buf_is_valid(sbuf)) then
+    return
+  end
+  pcall(function()
+    local spec_diff = require("super-markdown.spec.diff")
+    if spec_diff.render_into_buf then
+      spec_diff.render_into_buf(sbuf, preview_buf, source_to_preview)
+    end
+  end)
 end
 
 function M.debounced_refresh()

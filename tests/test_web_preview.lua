@@ -38,6 +38,12 @@ assert_true(html:find("prepareSvg", 1, true) ~= nil, "HTML normalizes Mermaid SV
 assert_true(html:find("modal-stage", 1, true) ~= nil, "HTML includes full-viewport modal stage for zoom & pan")
 assert_true(html:find("mermaid-toolbar", 1, true) ~= nil, "HTML includes inline diagram zoom toolbar")
 assert_true(html:find("toggleWide", 1, true) ~= nil, "HTML includes Wide layout toggle")
+assert_true(html:find("highlight.min.js", 1, true) ~= nil, "HTML includes Highlight.js for color syntax highlighting")
+assert_true(html:find("highlightMermaidSource", 1, true) ~= nil, "HTML includes color syntax highlighter for Mermaid source")
+assert_true(html:find("themeVariables", 1, true) ~= nil, "HTML configures rich color themeVariables for Mermaid diagrams")
+assert_true(html:find("mermaid-source-drawer", 1, true) ~= nil, "HTML includes toggleable Mermaid color source drawer")
+assert_true(html:find("diff-base-select", 1, true) ~= nil, "HTML includes branch/HEAD diff base selector")
+assert_true(html:find("toggleChangesOnly", 1, true) ~= nil, "HTML includes Changes Only focus toggle")
 
 -- [Test 2] Start libuv HTTP server & verify / and /api/state responses via libuv TCP client
 print("\n[Test 2] Live HTTP server responses")
@@ -89,6 +95,12 @@ local state_resp = http_get(port, "/api/state")
 assert_true(state_resp:find("HTTP/1.1 200 OK", 1, true) ~= nil, "GET /api/state returned 200 OK")
 assert_true(state_resp:find("Live Architecture Spec", 1, true) ~= nil, "GET /api/state includes current buffer markdown")
 assert_true(state_resp:find("flowchart LR", 1, true) ~= nil, "GET /api/state includes Mermaid block")
+assert_true(state_resp:find("diff_base", 1, true) ~= nil, "GET /api/state includes diff_base")
+assert_true(state_resp:find("diff_branches", 1, true) ~= nil, "GET /api/state includes diff_branches")
+
+local base_resp = http_get(port, "/api/diff_base?ref=HEAD")
+assert_true(base_resp:find("HTTP/1.1 200 OK", 1, true) ~= nil, "GET /api/diff_base?ref=HEAD returned 200 OK")
+assert_true(base_resp:find('"base_ref":%s*"HEAD"') ~= nil, "GET /api/diff_base echoed requested base_ref")
 
 web.stop(true)
 assert_eq(web.is_running(), false, "web.stop() shut down server cleanly")

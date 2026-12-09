@@ -1023,7 +1023,8 @@ end
 --- Mirror active diff extmarks from source_buf into a target buffer (e.g. Live Preview Pane)
 --- @param source_buf number
 --- @param target_buf number
-function M.render_into_buf(source_buf, target_buf)
+--- @param line_map? table<number, number> optional mapping from 1-based source_lnum -> 1-based target_lnum
+function M.render_into_buf(source_buf, target_buf, line_map)
   if not (source_buf and vim.api.nvim_buf_is_valid(source_buf) and target_buf and vim.api.nvim_buf_is_valid(target_buf)) then
     return
   end
@@ -1034,10 +1035,34 @@ function M.render_into_buf(source_buf, target_buf)
   end
   local cfg = get_diff_opts()
   local hunks = M.compute_diff(source_buf, st.base_ref)
+  local mapped_hunks = hunks
+  if type(line_map) == "table" then
+    mapped_hunks = {}
+    local target_max = vim.api.nvim_buf_line_count(target_buf)
+    local function map_lnum(src_l)
+      if line_map[src_l] then return line_map[src_l] end
+      for d = 1, 5 do
+        if line_map[src_l - d] then return line_map[src_l - d] end
+        if line_map[src_l + d] then return line_map[src_l + d] end
+      end
+      return math.min(target_max, math.max(1, src_l))
+    end
+    for _, h in ipairs(hunks) do
+      local copy = vim.deepcopy(h)
+      copy.start_line = map_lnum(h.start_line or 1)
+      copy.end_line = math.max(copy.start_line, map_lnum(h.end_line or h.start_line or 1))
+      table.insert(mapped_hunks, copy)
+    end
+  end
   local analysis = analyzer.analyze(source_buf)
   local lines = vim.api.nvim_buf_get_lines(source_buf, 0, -1, false)
   local mmd_ranges = get_mermaid_ranges(lines)
-  apply_diff_extmarks(source_buf, target_buf, hunks, cfg, st.show_inline_deleted ~= false, analysis, mmd_ranges)
+  -- Disable byte-offset word_diff on compiled preview buffer where markdown syntax is stripped/transformed
+  local target_cfg = vim.deepcopy(cfg)
+  if type(line_map) == "table" then
+    target_cfg.word_diff = false
+  end
+  apply_diff_extmarks(source_buf, target_buf, mapped_hunks, target_cfg, st.show_inline_deleted ~= false, analysis, mmd_ranges)
 end
 
 --- Attach live auto-refresh autocmds for a buffer with diff mode active
@@ -1786,39 +1811,219 @@ function M.clear_checkpoint(bufnr, opts)
   end
 end
 
---- Toggle diff base between "HEAD" and "checkpoint" (Since Last Review) (REQ-06)
+--- Toggle diff base cycling: index (Git Staged) -> HEAD -> checkpoint (Since Last Review)
 --- @param bufnr number|nil
 function M.toggle_base_mode(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   diff_states[bufnr] = diff_states[bufnr] or {}
   local cur = M.get_base_mode(bufnr)
-  if cur == "checkpoint" then
-    diff_states[bufnr].base_ref = "HEAD"
-    M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = "HEAD" })
-    vim.notify("SuperMarkdown Diff Base ➔ git HEAD", vim.log.levels.INFO)
-  else
+  local next_ref
+  if cur == "index" then
+    next_ref = "HEAD"
+  elseif cur == "HEAD" then
     if not checkpoint.has_checkpoint(bufnr) then
       checkpoint.set_checkpoint(bufnr, { silent = true })
-      vim.notify("SuperMarkdown: Created initial Review Checkpoint ('Since Last Review') 󰄵", vim.log.levels.INFO)
-    else
-      vim.notify("SuperMarkdown Diff Base ➔ Since Last Review (Checkpoint) 󰄵", vim.log.levels.INFO)
     end
-    diff_states[bufnr].base_ref = "checkpoint"
-    M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = "checkpoint" })
+    next_ref = "checkpoint"
+  else
+    local file_path = vim.api.nvim_buf_get_name(bufnr)
+    local ginfo = get_git_info(file_path, false)
+    next_ref = ginfo.is_git and "index" or "HEAD"
   end
+
+  diff_states[bufnr].base_ref = next_ref
+  M.invalidate_cache(bufnr)
+  M.render(bufnr, { base_ref = next_ref })
+  local label = (next_ref == "index") and "git Index (:0 · Unreviewed Queue)"
+    or ((next_ref == "checkpoint") and "Since Last Review (Checkpoint)" or ("git " .. next_ref))
+  vim.notify("SuperMarkdown Diff Base ➔ " .. label .. " 󰄵", vim.log.levels.INFO)
+end
+
+--- Build a unified diff patch (--unidiff-zero) for a single hunk to feed to `git apply --cached`
+--- @param rel_path string repo-relative path
+--- @param hunk table
+--- @return string patch
+function M.build_hunk_patch(rel_path, hunk)
+  local sa = hunk.raw_start_a
+  local ca = hunk.raw_count_a
+  local sb = hunk.raw_start_b
+  local cb = hunk.raw_count_b
+  if sa == nil then
+    ca = hunk.old_count or #(hunk.old_lines or {})
+    cb = hunk.new_count or #(hunk.new_lines or {})
+    sa = (ca == 0) and math.max(0, (hunk.old_start or 1) - 1) or (hunk.old_start or 1)
+    sb = (cb == 0) and math.max(0, (hunk.start_line or 1) - 1) or (hunk.start_line or 1)
+  end
+
+  local patch_lines = {
+    "diff --git a/" .. rel_path .. " b/" .. rel_path,
+    "--- a/" .. rel_path,
+    "+++ b/" .. rel_path,
+    string.format("@@ -%d,%d +%d,%d @@", sa, ca, sb, cb),
+  }
+  for _, l in ipairs(hunk.old_lines or {}) do
+    table.insert(patch_lines, "-" .. l)
+  end
+  for _, l in ipairs(hunk.new_lines or {}) do
+    table.insert(patch_lines, "+" .. l)
+  end
+  return table.concat(patch_lines, "\n") .. "\n"
+end
+
+--- Stage a single diff hunk into the Git Index (`git apply --cached --unidiff-zero`)
+--- @param bufnr number
+--- @param hunk table
+--- @return boolean ok, string|nil err
+function M.stage_hunk(bufnr, hunk)
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr) and hunk) then
+    return false, "invalid buffer or hunk"
+  end
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  if not (ginfo.is_git and ginfo.rel_path ~= "") then
+    return false, "not in a git repository"
+  end
+
+  -- If untracked, mark intent-to-add so git apply --cached works hunk-by-hunk
+  if not ginfo.tracked then
+    vim.fn.system(string.format("git -C %s add -N -- %s 2>/dev/null", vim.fn.shellescape(ginfo.root), vim.fn.shellescape(ginfo.rel_path)))
+    git_file_cache[file_path] = nil
+    ginfo = get_git_info(file_path, true)
+  end
+
+  local patch = M.build_hunk_patch(ginfo.rel_path, hunk)
+  local cmd = string.format("git -C %s apply --cached --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
+  local out = vim.fn.system(cmd, patch)
+  if vim.v.shell_error ~= 0 then
+    return false, vim.trim(out or "git apply --cached failed")
+  end
+  return true, nil
+end
+
+--- List all local and remote git branches for the buffer's repository
+--- @param bufnr? number
+--- @return string[] branches
+function M.list_git_branches(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return {} end
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  if not (ginfo.is_git and ginfo.root ~= "") then return {} end
+
+  local out = vim.fn.system(string.format(
+    "git -C %s branch -a --format='%%(refname:short)' 2>/dev/null",
+    vim.fn.shellescape(ginfo.root)
+  ))
+  if vim.v.shell_error ~= 0 or not out or out == "" then
+    return {}
+  end
+
+  local seen = {}
+  local branches = {}
+  for _, line in ipairs(vim.split(out, "\n", { trimempty = true })) do
+    local b = vim.trim(line)
+    if b ~= "" and not b:match("/HEAD$") and b ~= "HEAD" and not b:match("^%(HEAD detached") and not seen[b] then
+      seen[b] = true
+      table.insert(branches, b)
+    end
+  end
+  return branches
+end
+
+--- Interactive Diff Base Picker: Git Index, HEAD, Branch Merge-Base, All Git Branches, Recent Commits, Checkpoint
+--- @param bufnr? number
+--- @param on_chosen? fun(base_ref: string)
+--- @param opts? table { prompt?: string, include_off?: boolean, on_off?: fun() }
+function M.pick_base_ref(bufnr, on_chosen, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
+  if not vim.api.nvim_buf_is_valid(bufnr) then return end
+
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  local cur_ref = M.get_base_mode(bufnr)
+
+  local choices = {}
+  local added_refs = {}
+  local function add_choice(ref, label)
+    if added_refs[ref] then return end
+    added_refs[ref] = true
+    local mark = (ref == cur_ref) and "● " or "  "
+    table.insert(choices, { ref = ref, label = mark .. label })
+  end
+
+  if opts.include_off then
+    table.insert(choices, { ref = "__off__", label = "✕ Exit Focus Changes (show full document)" })
+  end
+
+  if ginfo.is_git and ginfo.rel_path ~= "" then
+    add_choice("HEAD", "Git HEAD                — All uncommitted changes since last commit")
+    add_choice("index", "Git Index (:0)          — Unreviewed queue (staged hunks = reviewed)")
+    local mb_sha, mb_branch = resolve_merge_base(ginfo.root)
+    if mb_sha then
+      add_choice("merge-base", string.format("Branch Merge-Base (%s) — Full branch/PR spec diff", mb_branch or "main"))
+    end
+
+    -- Add all local & remote git branches
+    for _, br in ipairs(M.list_git_branches(bufnr)) do
+      add_choice(br, string.format("Branch %-16s — Compare against branch '%s'", br, br))
+    end
+  end
+
+  local cp_hint = checkpoint.has_checkpoint(bufnr) and "saved snapshot" or "creates snapshot now"
+  add_choice("checkpoint", string.format("Local Review Checkpoint — Since Last Review (%s)", cp_hint))
+
+  -- Add recent commits touching this spec file
+  if ginfo.is_git and ginfo.rel_path ~= "" then
+    local log_out = vim.fn.system(string.format(
+      "git -C %s log -n 10 --format=%%h%%x09%%cr%%x09%%s -- %s 2>/dev/null",
+      vim.fn.shellescape(ginfo.root), vim.fn.shellescape(ginfo.rel_path)
+    ))
+    if vim.v.shell_error == 0 and log_out ~= "" then
+      for _, row in ipairs(vim.split(log_out, "\n", { trimempty = true })) do
+        local sha, rel_time, subj = row:match("^([^\t]+)\t([^\t]+)\t(.*)$")
+        if sha then
+          add_choice(sha, string.format("Commit %-8s (%s) — %s", sha, rel_time or "", (subj or ""):sub(1, 60)))
+        end
+      end
+    end
+  end
+
+  vim.ui.select(choices, {
+    prompt = opts.prompt or "Select Spec Diff Base (HEAD / branch / commit):",
+    format_item = function(item) return item.label end,
+  }, function(choice)
+    if not choice then return end
+    if choice.ref == "__off__" then
+      if type(opts.on_off) == "function" then
+        opts.on_off()
+      end
+      return
+    end
+    if choice.ref == "checkpoint" and not checkpoint.has_checkpoint(bufnr) then
+      checkpoint.set_checkpoint(bufnr, { silent = true })
+    end
+    diff_states[bufnr] = diff_states[bufnr] or {}
+    diff_states[bufnr].base_ref = choice.ref
+    M.invalidate_cache(bufnr)
+    M.render(bufnr, { base_ref = choice.ref })
+    vim.notify("SuperMarkdown Diff Base ➔ " .. choice.ref .. " 󰄵", vim.log.levels.INFO)
+    if type(on_chosen) == "function" then
+      on_chosen(choice.ref)
+    end
+  end)
 end
 
 --- Find the diff hunk covering or nearest to `lnum`
 --- @param bufnr number|nil
 --- @param lnum number|nil 1-indexed line number
+--- @param base_ref? string
 --- @return table|nil hunk, number|nil idx
-function M.get_hunk_at(bufnr, lnum)
+function M.get_hunk_at(bufnr, lnum, base_ref)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
-  local hunks = M.compute_diff(bufnr)
+  local hunks = M.compute_diff(bufnr, base_ref)
   if not hunks or #hunks == 0 then return nil, nil end
 
   for idx, h in ipairs(hunks) do
@@ -1841,15 +2046,62 @@ function M.get_hunk_at(bufnr, lnum)
   return best_h, best_i
 end
 
---- Accept the diff hunk under cursor (advances only this hunk in the review checkpoint) (REQ-06)
+--- Accept the diff hunk under cursor:
+--- - In a git repo with `stage_on_accept = true` and base `index` or `HEAD`, stages ONLY that hunk
+---   into the Git Index (`git apply --cached`), so git stays the source of truth for reviewed changes.
+--- - Otherwise (non-git, `checkpoint`, or historical commit ref), advances only that hunk in checkpoint.
 --- @param bufnr number|nil
 --- @param lnum number|nil
+--- @param opts table|nil { no_advance?: boolean, silent?: boolean }
 --- @return boolean ok
-function M.accept_hunk_at_cursor(bufnr, lnum)
+function M.accept_hunk_at_cursor(bufnr, lnum, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
+  local cfg = get_diff_opts()
+  local cur_base = M.get_base_mode(bufnr)
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+
+  local use_git_stage = cfg.stage_on_accept and ginfo.is_git and ginfo.rel_path ~= "" and (cur_base == "index" or cur_base == "HEAD")
+
+  if use_git_stage then
+    -- Compute hunk specifically against git index (:0) so patch applies cleanly to index
+    local idx_hunk = M.get_hunk_at(bufnr, lnum, "index")
+    if not idx_hunk then
+      if not opts.silent then
+        vim.notify("SuperMarkdown: No unstaged diff hunk at cursor to stage.", vim.log.levels.INFO)
+      end
+      return false
+    end
+    local ok, err = M.stage_hunk(bufnr, idx_hunk)
+    if not ok then
+      if not opts.silent then
+        vim.notify("SuperMarkdown: Could not stage hunk (" .. tostring(err) .. ")", vim.log.levels.WARN)
+      end
+      return false
+    end
+    diff_states[bufnr] = diff_states[bufnr] or {}
+    diff_states[bufnr].base_ref = "index"
+    M.invalidate_cache(bufnr)
+    M.render(bufnr, { base_ref = "index" })
+    local rem = M.compute_diff(bufnr, "index")
+    if not opts.silent then
+      vim.notify(
+        string.format("SuperMarkdown: Staged hunk at L%d into git index 󰄵 (%d unreviewed remaining)", idx_hunk.start_line or 1, #rem),
+        vim.log.levels.INFO
+      )
+    end
+    if cfg.auto_advance_on_triage and not opts.no_advance and #rem > 0 and vim.api.nvim_get_current_buf() == bufnr then
+      M.jump_next(bufnr)
+    end
+    return true
+  end
+
   local hunk = M.get_hunk_at(bufnr, lnum)
   if not hunk then
-    vim.notify("SuperMarkdown: No diff hunk at cursor to accept.", vim.log.levels.INFO)
+    if not opts.silent then
+      vim.notify("SuperMarkdown: No diff hunk at cursor to accept.", vim.log.levels.INFO)
+    end
     return false
   end
   local base_lines = M.get_base_lines(bufnr)
@@ -1859,20 +2111,93 @@ function M.accept_hunk_at_cursor(bufnr, lnum)
     diff_states[bufnr].base_ref = "checkpoint"
     M.invalidate_cache(bufnr)
     M.render(bufnr, { base_ref = "checkpoint" })
-    vim.notify(string.format("SuperMarkdown: Accepted hunk at L%d into review checkpoint 󰄵", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+    if not opts.silent then
+      vim.notify(string.format("SuperMarkdown: Accepted hunk at L%d into review checkpoint 󰄵", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+    end
   end
   return ok
 end
 
---- Revert the diff hunk under cursor back to its base/checkpoint lines (REQ-06)
+--- Unstage the staged git hunk at or near cursor back to HEAD so it returns to the unreviewed queue
 --- @param bufnr number|nil
 --- @param lnum number|nil
+--- @param opts table|nil { silent?: boolean }
 --- @return boolean ok
-function M.revert_hunk_at_cursor(bufnr, lnum)
+function M.unstage_hunk_at_cursor(bufnr, lnum, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  if not (ginfo.is_git and ginfo.rel_path ~= "") then
+    if not opts.silent then
+      vim.notify("SuperMarkdown: File is not in a git repository.", vim.log.levels.WARN)
+    end
+    return false
+  end
+
+  local staged = M.get_staged_summary(bufnr)
+  if not staged or staged.hunk_count == 0 then
+    if not opts.silent then
+      vim.notify("SuperMarkdown: No staged hunks to unstage.", vim.log.levels.INFO)
+    end
+    return false
+  end
+
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  local target_hunk = nil
+  local best_dist = math.huge
+  for _, h in ipairs(staged.hunks) do
+    local s = h.start_line or 1
+    local e = h.end_line or s
+    if lnum >= s and lnum <= e then
+      target_hunk = h
+      break
+    end
+    local d = math.min(math.abs(lnum - s), math.abs(lnum - e))
+    if d < best_dist then
+      best_dist = d
+      target_hunk = h
+    end
+  end
+
+  if not target_hunk then return false end
+
+  local patch = M.build_hunk_patch(ginfo.rel_path, target_hunk)
+  local cmd = string.format("git -C %s apply --cached --reverse --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
+  local out = vim.fn.system(cmd, patch)
+  if vim.v.shell_error ~= 0 then
+    if not opts.silent then
+      vim.notify("SuperMarkdown: Could not unstage hunk (" .. vim.trim(out or "failed") .. ")", vim.log.levels.WARN)
+    end
+    return false
+  end
+
+  M.invalidate_cache(bufnr)
+  if diff_states[bufnr] and diff_states[bufnr].enabled then
+    M.render(bufnr)
+  else
+    notify_ui_refresh(bufnr)
+  end
+  if not opts.silent then
+    vim.notify(string.format("SuperMarkdown: Unstaged hunk at L%d back to unreviewed queue 󰕌", target_hunk.start_line or 1), vim.log.levels.INFO)
+  end
+  return true
+end
+
+--- Revert the diff hunk under cursor back to its base/index/checkpoint lines (REQ-06)
+--- @param bufnr number|nil
+--- @param lnum number|nil
+--- @param opts table|nil { no_advance?: boolean, silent?: boolean }
+--- @return boolean ok
+function M.revert_hunk_at_cursor(bufnr, lnum, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
+  local cfg = get_diff_opts()
   local hunk = M.get_hunk_at(bufnr, lnum)
   if not hunk then
-    vim.notify("SuperMarkdown: No diff hunk at cursor to revert.", vim.log.levels.INFO)
+    if not opts.silent then
+      vim.notify("SuperMarkdown: No diff hunk at cursor to revert.", vim.log.levels.INFO)
+    end
     return false
   end
   local ok = checkpoint.revert_hunk(bufnr, hunk)
@@ -1880,10 +2205,208 @@ function M.revert_hunk_at_cursor(bufnr, lnum)
     M.invalidate_cache(bufnr)
     if diff_states[bufnr] and diff_states[bufnr].enabled then
       M.render(bufnr)
+    else
+      notify_ui_refresh(bufnr)
     end
-    vim.notify(string.format("SuperMarkdown: Reverted hunk at L%d to base 󰕌", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+    if not opts.silent then
+      vim.notify(string.format("SuperMarkdown: Reverted hunk at L%d to base 󰕌", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
+    end
+    local rem = M.compute_diff(bufnr)
+    if cfg.auto_advance_on_triage and not opts.no_advance and #rem > 0 and vim.api.nvim_get_current_buf() == bufnr then
+      M.jump_next(bufnr)
+    end
   end
   return ok
+end
+
+--- Accept / Stage ALL diff hunks inside the current markdown section
+--- @param bufnr? number
+--- @param lnum? number
+--- @return number count
+function M.accept_section_at_cursor(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  local sec = analyzer.get_section_at(bufnr, lnum)
+  if not sec then
+    vim.notify("SuperMarkdown: Cursor is not inside a markdown section.", vim.log.levels.INFO)
+    return 0
+  end
+
+  local cfg = get_diff_opts()
+  local cur_base = M.get_base_mode(bufnr)
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  local target_base = (cfg.stage_on_accept and ginfo.is_git and ginfo.rel_path ~= "" and (cur_base == "index" or cur_base == "HEAD")) and "index" or cur_base
+
+  local hunks = M.compute_diff(bufnr, target_base)
+  local sec_hunks = {}
+  for _, h in ipairs(hunks) do
+    local hs = h.start_line or 1
+    local he = h.end_line or hs
+    if hs <= sec.end_lnum and he >= sec.lnum then
+      table.insert(sec_hunks, h)
+    end
+  end
+
+  if #sec_hunks == 0 then
+    vim.notify("SuperMarkdown: No unreviewed hunks in section '" .. sec.title .. "'.", vim.log.levels.INFO)
+    return 0
+  end
+
+  -- Apply in reverse order so earlier line numbers remain exact
+  local applied = 0
+  for i = #sec_hunks, 1, -1 do
+    if M.accept_hunk_at_cursor(bufnr, sec_hunks[i].start_line, { no_advance = true, silent = true }) then
+      applied = applied + 1
+    end
+  end
+
+  vim.notify(string.format("SuperMarkdown: Accepted/staged %d hunk(s) in section '%s' 󰄵", applied, sec.title), vim.log.levels.INFO)
+  return applied
+end
+
+--- Revert ALL diff hunks inside the current markdown section back to base
+--- @param bufnr? number
+--- @param lnum? number
+--- @return number count
+function M.revert_section_at_cursor(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  local sec = analyzer.get_section_at(bufnr, lnum)
+  if not sec then
+    vim.notify("SuperMarkdown: Cursor is not inside a markdown section.", vim.log.levels.INFO)
+    return 0
+  end
+
+  local hunks = M.compute_diff(bufnr)
+  local sec_hunks = {}
+  for _, h in ipairs(hunks) do
+    local hs = h.start_line or 1
+    local he = h.end_line or hs
+    if hs <= sec.end_lnum and he >= sec.lnum then
+      table.insert(sec_hunks, h)
+    end
+  end
+
+  if #sec_hunks == 0 then
+    vim.notify("SuperMarkdown: No diff hunks to revert in section '" .. sec.title .. "'.", vim.log.levels.INFO)
+    return 0
+  end
+
+  -- Revert in reverse order so earlier line numbers stay exact
+  local reverted = 0
+  for i = #sec_hunks, 1, -1 do
+    if checkpoint.revert_hunk(bufnr, sec_hunks[i]) then
+      reverted = reverted + 1
+    end
+  end
+
+  if reverted > 0 then
+    M.invalidate_cache(bufnr)
+    if diff_states[bufnr] and diff_states[bufnr].enabled then
+      M.render(bufnr)
+    else
+      notify_ui_refresh(bufnr)
+    end
+  end
+
+  vim.notify(string.format("SuperMarkdown: Reverted %d hunk(s) in section '%s' 󰕌", reverted, sec.title), vim.log.levels.INFO)
+  return reverted
+end
+
+--- Open a floating diff showing exact changes inside a STALE APPROVAL section since human approval
+--- @param bufnr? number
+--- @param lnum? number
+function M.open_stale_approval_diff(bufnr, lnum)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  local sec = analyzer.get_section_at(bufnr, lnum)
+  if not sec then
+    vim.notify("SuperMarkdown: Move cursor into an approved section to inspect approval drift.", vim.log.levels.INFO)
+    return
+  end
+
+  local approved_lines, meta = checkpoint.get_section_approved_lines(bufnr, sec)
+  if not approved_lines then
+    vim.notify("SuperMarkdown: No saved approval snapshot for '" .. sec.title .. "' (re-approve section to capture snapshot).", vim.log.levels.WARN)
+    return
+  end
+
+  local buf_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local cur_sec_lines = {}
+  for i = math.max(1, sec.lnum), math.min(#buf_lines, sec.end_lnum) do
+    local l = buf_lines[i] or ""
+    if not l:match("^%s*>%s*%[!APPROVED%]")
+      and not l:match("^%s*>%s*%[!REJECTED%]")
+      and not l:match("^%s*>%s*%[!REVIEW%]") then
+      table.insert(cur_sec_lines, l)
+    end
+  end
+
+  local hunks, stats = M.diff_lines(approved_lines, cur_sec_lines)
+  local out = {
+    string.format(" 󰀦 Approval Drift Diff: %s", sec.title),
+    string.format(" Approved at: %s   │   Delta: +%d Added · ~%d Modified · -%d Deleted",
+      meta and meta.approved_at and os.date("%Y-%m-%d %H:%M", meta.approved_at) or "unknown",
+      stats.added or 0, stats.modified or 0, stats.deleted or 0),
+    "──────────────────────────────────────────────────────────────────────────────",
+  }
+
+  if #hunks == 0 then
+    table.insert(out, "   󰄵 Section matches your approved snapshot — no drift detected!")
+  else
+    for idx, h in ipairs(hunks) do
+      table.insert(out, string.format("   [%d] %s (section line +%d)", idx, h.type:upper(), h.start_line))
+      for _, ol in ipairs(h.old_lines or {}) do
+        table.insert(out, "     - " .. ol)
+      end
+      for _, nl in ipairs(h.new_lines or {}) do
+        table.insert(out, "     + " .. nl)
+      end
+    end
+  end
+  table.insert(out, "──────────────────────────────────────────────────────────────────────────────")
+  table.insert(out, " [a]: Re-Approve Section (update snapshot) · [q/<Esc>]: Close")
+
+  local fbuf = vim.api.nvim_create_buf(false, true)
+  vim.bo[fbuf].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(fbuf, 0, -1, false, out)
+  vim.bo[fbuf].modifiable = false
+
+  local w = math.min(96, math.floor(vim.o.columns * 0.85))
+  local h_win = math.min(#out + 2, math.floor(vim.o.lines * 0.75))
+  local win = vim.api.nvim_open_win(fbuf, true, {
+    relative = "editor",
+    width = w,
+    height = h_win,
+    row = math.floor((vim.o.lines - h_win) / 2),
+    col = math.floor((vim.o.columns - w) / 2),
+    border = "rounded",
+    title = " 󰀦 Approval Drift Inspector ",
+    title_pos = "center",
+  })
+
+  local ns = vim.api.nvim_create_namespace("super_markdown_stale_diff")
+  for idx, l in ipairs(out) do
+    if l:match("^%s*%-%s") then
+      pcall(vim.api.nvim_buf_add_highlight, fbuf, ns, "SuperMarkdownDiffDeleteLine", idx - 1, 0, -1)
+    elseif l:match("^%s*%+%s") then
+      pcall(vim.api.nvim_buf_add_highlight, fbuf, ns, "SuperMarkdownDiffAddLine", idx - 1, 0, -1)
+    elseif idx == 1 then
+      pcall(vim.api.nvim_buf_add_highlight, fbuf, ns, "SuperMarkdownReviewRejected", 0, 0, -1)
+    end
+  end
+
+  local bopts = { buffer = fbuf, silent = true, nowait = true }
+  local function close_win()
+    if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+  end
+  vim.keymap.set("n", "q", close_win, bopts)
+  vim.keymap.set("n", "<Esc>", close_win, bopts)
+  vim.keymap.set("n", "a", function()
+    close_win()
+    require("super-markdown.spec.review").review_approve(bufnr, sec.lnum)
+  end, bopts)
 end
 
 --- Return whether Changed-Only View (auto-fold unchanged sections) is active for buffer (REQ-07)
@@ -1897,26 +2420,40 @@ end
 --- Toggle Changed-Only View: folds all unchanged sections across editor, preview & TOC sidebar (REQ-07)
 --- Keeps changed sections and stale-approved sections expanded.
 --- @param bufnr number|nil
+--- @param opts table|nil { base_ref?: string, dim_unchanged?: boolean, jump_first?: boolean }
 --- @return boolean active
-function M.toggle_changed_only(bufnr)
+function M.toggle_changed_only(bufnr, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
   if not vim.api.nvim_buf_is_valid(bufnr) then return false end
   diff_states[bufnr] = diff_states[bufnr] or {}
-  local next_state = not (diff_states[bufnr].changed_only == true)
+
+  local next_state
+  if opts.force_enable ~= nil then
+    next_state = opts.force_enable == true
+  else
+    next_state = not (diff_states[bufnr].changed_only == true)
+  end
   diff_states[bufnr].changed_only = next_state
 
   local folds = require("super-markdown.folds")
+  local focus = require("super-markdown.focus")
   if not next_state then
     folds.expand_all()
+    if focus.is_enabled(bufnr) and focus.get_scope(bufnr) == "changes" then
+      focus.disable(bufnr)
+    end
     vim.notify("SuperMarkdown: Changed-Only View OFF (all sections expanded)", vim.log.levels.INFO)
     return false
   end
 
-  if not diff_states[bufnr].enabled then
-    M.render(bufnr)
-  end
+  local target_ref = opts.base_ref or diff_states[bufnr].base_ref or get_diff_opts().base_ref
+  diff_states[bufnr].base_ref = target_ref
+  M.invalidate_cache(bufnr)
+  M.render(bufnr, { base_ref = target_ref })
 
-  local sec_diffs = M.get_section_diffs(bufnr)
+  local hunks = M.compute_diff(bufnr, target_ref)
+  local sec_diffs = M.get_section_diffs(bufnr, target_ref)
   local analysis = analyzer.analyze(bufnr)
   local keep_set = {}
   local keep_count = 0
@@ -1930,18 +2467,77 @@ function M.toggle_changed_only(bufnr)
     end
   end
 
-  if keep_count == 0 then
+  if keep_count == 0 and #hunks == 0 then
     diff_states[bufnr].changed_only = false
-    vim.notify("SuperMarkdown: No changed or stale sections found — nothing to filter.", vim.log.levels.INFO)
+    if focus.is_enabled(bufnr) and focus.get_scope(bufnr) == "changes" then
+      focus.disable(bufnr)
+    end
+    vim.notify(string.format("SuperMarkdown: No changes found compared to '%s'.", target_ref), vim.log.levels.INFO)
     return false
   end
 
-  folds.collapse_unchanged(bufnr, keep_set)
+  if keep_count > 0 then
+    folds.collapse_unchanged(bufnr, keep_set)
+  end
+
+  if opts.dim_unchanged then
+    focus.enable(bufnr, "changes")
+  end
+
+  if opts.jump_first and #hunks > 0 and vim.api.nvim_get_current_buf() == bufnr then
+    pcall(vim.api.nvim_win_set_cursor, 0, { hunks[1].start_line, 0 })
+    pcall(vim.cmd, "normal! zvzz")
+  end
+
   vim.notify(
-    string.format("SuperMarkdown: Changed-Only View ON — showing %d changed/stale section(s) (press ]c to jump)", keep_count),
+    string.format(
+      "SuperMarkdown: Focusing changes vs '%s' — %d section(s), %d hunk(s) (press ]c to jump · <leader>mD to exit)",
+      target_ref, math.max(1, keep_count), #hunks
+    ),
     vim.log.levels.INFO
   )
   return true
+end
+
+--- Focus ONLY the changes compared to HEAD or another git branch/ref of choice.
+--- Combines: diff vs chosen ref + folding unchanged sections + dimming unchanged lines inside open sections.
+--- @param bufnr? number
+--- @param base_ref? string ("HEAD", branch name like "main", "merge-base", "index", "checkpoint", "off", or nil to pick interactively)
+--- @return boolean|nil active
+function M.focus_changes(bufnr, base_ref)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return false end
+
+  if base_ref == "off" or base_ref == "disable" or base_ref == "clear" then
+    return M.toggle_changed_only(bufnr, { force_enable = false })
+  end
+
+  if base_ref and base_ref ~= "" then
+    return M.toggle_changed_only(bufnr, {
+      force_enable = true,
+      base_ref = base_ref,
+      dim_unchanged = true,
+      jump_first = true,
+    })
+  end
+
+  -- Interactive picker: pick HEAD, index, merge-base, or any branch/commit (plus Exit if already active)
+  local already_active = M.is_changed_only(bufnr)
+  M.pick_base_ref(bufnr, function(chosen_ref)
+    M.toggle_changed_only(bufnr, {
+      force_enable = true,
+      base_ref = chosen_ref,
+      dim_unchanged = true,
+      jump_first = true,
+    })
+  end, {
+    prompt = "Focus ONLY Changes Compared To (HEAD / Branch / Commit):",
+    include_off = already_active,
+    on_off = function()
+      M.toggle_changed_only(bufnr, { force_enable = false })
+    end,
+  })
+  return nil
 end
 
 --- Compute and display a compact AI-change digest when disk auto-refresh reloads external edits (REQ-11)
