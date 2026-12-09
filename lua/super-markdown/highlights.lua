@@ -234,28 +234,42 @@ function M.setup()
   set_hl("SuperMarkdownReviewDiffMod", { fg = const_fg, bold = true })
   set_hl("SuperMarkdownReviewDiffDel", { fg = spec_fg, bold = true })
 
-  -- Rich Git Diff Color Coding (colorscheme-blended tints for Markdown prose & specs)
-  local diff_add_fg = get_fg("DiagnosticOk", str_fg)
-  local diff_mod_fg = get_fg("DiagnosticWarn", const_fg)
-  local diff_del_fg = get_fg("DiagnosticError", spec_fg)
+  -- Rich Git Diff Color Coding (unmistakable green adds, red deletes, amber inline modifications)
+  local diff_add_fg = get_fg("DiagnosticOk", get_fg("Added", is_dark and "#3fb950" or "#1a7f37"))
+  local diff_mod_fg = get_fg("DiagnosticWarn", get_fg("Changed", is_dark and "#d29922" or "#9a6700"))
+  local diff_del_fg = get_fg("DiagnosticError", get_fg("Removed", is_dark and "#f85149" or "#cf222e"))
 
-  local line_alpha = is_dark and 0.16 or 0.12
-  local word_alpha = is_dark and 0.34 or 0.26
+  local line_alpha = is_dark and 0.28 or 0.20
+  local word_alpha = is_dark and 0.48 or 0.36
 
-  set_hl("SuperMarkdownDiffAddLine", { bg = blend_hex(diff_add_fg, normal_bg, line_alpha) })
-  set_hl("SuperMarkdownDiffAddWord", { bg = blend_hex(diff_add_fg, normal_bg, word_alpha), bold = true })
-  set_hl("SuperMarkdownDiffChangeLine", { bg = blend_hex(diff_mod_fg, normal_bg, line_alpha) })
-  set_hl("SuperMarkdownDiffChangeWord", { bg = blend_hex(diff_mod_fg, normal_bg, word_alpha), bold = true })
-  set_hl("SuperMarkdownDiffDeleteLine", { fg = blend_hex(diff_del_fg, comment_fg, 0.55), bg = blend_hex(diff_del_fg, normal_bg, line_alpha), italic = true })
-  set_hl("SuperMarkdownDiffDeleteWord", { fg = diff_del_fg, bg = blend_hex(diff_del_fg, normal_bg, word_alpha), strikethrough = true })
+  local add_bg = blend_hex(diff_add_fg, normal_bg, line_alpha)
+  local add_word_bg = blend_hex(diff_add_fg, normal_bg, word_alpha)
+  local mod_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.22 or 0.16)
+  local mod_word_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.40 or 0.30)
+  local del_bg = blend_hex(diff_del_fg, normal_bg, line_alpha)
+  local del_word_bg = blend_hex(diff_del_fg, normal_bg, word_alpha)
+
+  set_hl("SuperMarkdownDiffAddLine", { bg = add_bg })
+  set_hl("SuperMarkdownDiffAddWord", { bg = add_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffChangeLine", { bg = mod_bg })
+  set_hl("SuperMarkdownDiffChangeWord", { bg = mod_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffDeleteLine", { fg = blend_hex(diff_del_fg, normal_fg, 0.40), bg = del_bg, italic = true })
+  set_hl("SuperMarkdownDiffDeleteWord", { fg = diff_del_fg, bg = del_word_bg, strikethrough = true })
+
+  -- Side-by-side diff split groups (Green background for adds/new, Red background for deletes/old)
+  set_hl("SuperMarkdownDiffSplitAddLine", { bg = add_bg })
+  set_hl("SuperMarkdownDiffSplitAddWord", { bg = add_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffSplitDelLine", { bg = del_bg })
+  set_hl("SuperMarkdownDiffSplitDelWord", { bg = del_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffSplitFiller", { fg = comment_fg, bg = blend_hex(comment_fg, normal_bg, is_dark and 0.08 or 0.06) })
 
   set_hl("SuperMarkdownDiffSignAdd", { fg = diff_add_fg, bold = true })
   set_hl("SuperMarkdownDiffSignChange", { fg = diff_mod_fg, bold = true })
   set_hl("SuperMarkdownDiffSignDelete", { fg = diff_del_fg, bold = true })
 
-  set_hl("SuperMarkdownDiffBadgeAdd", { fg = diff_add_fg, bg = blend_hex(diff_add_fg, normal_bg, line_alpha), bold = true })
-  set_hl("SuperMarkdownDiffBadgeChange", { fg = diff_mod_fg, bg = blend_hex(diff_mod_fg, normal_bg, line_alpha), bold = true })
-  set_hl("SuperMarkdownDiffBadgeDelete", { fg = diff_del_fg, bg = blend_hex(diff_del_fg, normal_bg, line_alpha), bold = true })
+  set_hl("SuperMarkdownDiffBadgeAdd", { fg = diff_add_fg, bg = add_bg, bold = true })
+  set_hl("SuperMarkdownDiffBadgeChange", { fg = diff_mod_fg, bg = mod_bg, bold = true })
+  set_hl("SuperMarkdownDiffBadgeDelete", { fg = diff_del_fg, bg = del_bg, bold = true })
 end
 
 -- Auto-update highlights on colorscheme switch

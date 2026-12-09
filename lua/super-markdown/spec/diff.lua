@@ -887,7 +887,61 @@ end
 --- @param show_inline_deleted boolean
 --- @param analysis table|nil
 --- @param mermaid_ranges table[]|nil
-local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inline_deleted, analysis, mermaid_ranges)
+--- Apply red delete/old-line highlights to the read-only left base buffer in side-by-side diff
+--- @param base_buf number
+--- @param hunks table[]
+--- @param cfg table
+local function apply_base_split_extmarks(base_buf, hunks, cfg)
+  if not (base_buf and vim.api.nvim_buf_is_valid(base_buf)) then return end
+  pcall(vim.api.nvim_buf_clear_namespace, base_buf, NS_DIFF, 0, -1)
+  if not hunks or #hunks == 0 then return end
+
+  local line_count = vim.api.nvim_buf_line_count(base_buf)
+  if line_count == 0 then return end
+
+  for _, h in ipairs(hunks) do
+    if (h.type == "delete" or h.type == "change") and (h.old_count or 0) > 0 and h.old_start then
+      local s_line = math.min(math.max(0, h.old_start - 1), line_count - 1)
+      local e_line = math.min(math.max(s_line, h.old_start + h.old_count - 2), line_count - 1)
+      local paired = { old_wd = {} }
+      if h.type == "change" and cfg.word_diff then
+        paired = M.pair_word_diffs(h.old_lines, h.new_lines)
+      end
+
+      for l = s_line, e_line do
+        local ext_opts = {
+          sign_text = "▎-",
+          sign_hl_group = "SuperMarkdownDiffSignDelete",
+          priority = 130,
+        }
+        if cfg.line_highlights ~= false then
+          ext_opts.line_hl_group = "SuperMarkdownDiffSplitDelLine"
+        end
+        pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, ext_opts)
+
+        local rel_idx = (l - s_line) + 1
+        local wd = paired.old_wd and paired.old_wd[rel_idx]
+        if wd and wd.old_spans and #wd.old_spans > 0 then
+          local buf_line = vim.api.nvim_buf_get_lines(base_buf, l, l + 1, false)[1] or ""
+          local blen = #buf_line
+          for _, span in ipairs(wd.old_spans) do
+            local sc = math.min(span[1], blen)
+            local ec = math.min(span[2], blen)
+            if ec > sc then
+              pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, sc, {
+                end_col = ec,
+                hl_group = "SuperMarkdownDiffSplitDelWord",
+                priority = 140,
+              })
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inline_deleted, analysis, mermaid_ranges, split_green_mode)
   pcall(vim.api.nvim_buf_clear_namespace, target_buf, NS_DIFF, 0, -1)
   if #hunks == 0 then return end
 
@@ -905,7 +959,7 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
         local ext_opts = {
           sign_text = "▎+",
           sign_hl_group = "SuperMarkdownDiffSignAdd",
-          priority = 90,
+          priority = 130,
         }
         if cfg.line_highlights then
           ext_opts.line_hl_group = "SuperMarkdownDiffAddLine"
@@ -919,7 +973,7 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
       pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
         virt_text = vt,
         virt_text_pos = "eol",
-        priority = 95,
+        priority = 135,
       })
     elseif h.type == "change" then
       -- Compute similarity-paired word-level diffs for modified lines
@@ -928,14 +982,19 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
         paired = M.pair_word_diffs(h.old_lines, h.new_lines)
       end
 
+      local change_line_hl = split_green_mode and "SuperMarkdownDiffSplitAddLine" or "SuperMarkdownDiffChangeLine"
+      local change_word_hl = split_green_mode and "SuperMarkdownDiffSplitAddWord" or "SuperMarkdownDiffChangeWord"
+      local change_sign_txt = split_green_mode and "▎+" or "▎~"
+      local change_sign_hl = split_green_mode and "SuperMarkdownDiffSignAdd" or "SuperMarkdownDiffSignChange"
+
       for l = s_line, e_line do
         local ext_opts = {
-          sign_text = "▎~",
-          sign_hl_group = "SuperMarkdownDiffSignChange",
-          priority = 90,
+          sign_text = change_sign_txt,
+          sign_hl_group = change_sign_hl,
+          priority = 130,
         }
         if cfg.line_highlights then
-          ext_opts.line_hl_group = "SuperMarkdownDiffChangeLine"
+          ext_opts.line_hl_group = change_line_hl
         end
         pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, 0, ext_opts)
 
@@ -951,8 +1010,8 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
             if ec > sc then
               pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, sc, {
                 end_col = ec,
-                hl_group = "SuperMarkdownDiffChangeWord",
-                priority = 110,
+                hl_group = change_word_hl,
+                priority = 140,
               })
             end
           end
@@ -976,7 +1035,7 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
       end
 
       local vt = {
-        { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), "SuperMarkdownDiffBadgeChange" },
+        { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), split_green_mode and "SuperMarkdownDiffBadgeAdd" or "SuperMarkdownDiffBadgeChange" },
       }
       if sem_tag ~= "" then
         table.insert(vt, { sem_tag, sem.hl })
@@ -984,7 +1043,7 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
       local header_ext = {
         virt_text = vt,
         virt_text_pos = "eol",
-        priority = 95,
+        priority = 135,
       }
       if virt_lines and #virt_lines > 0 then
         header_ext.virt_lines = virt_lines
@@ -992,30 +1051,36 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
       end
       pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, header_ext)
     elseif h.type == "delete" then
-      local virt_lines = {}
-      if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
-        local shown = math.min(#h.old_lines, max_ghost)
-        for i = 1, shown do
-          table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], nil))
-        end
-        if #h.old_lines > max_ghost then
+      local virt_lines = nil
+      if not split_green_mode then
+        virt_lines = {}
+        if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
+          local shown = math.min(#h.old_lines, max_ghost)
+          for i = 1, shown do
+            table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], nil))
+          end
+          if #h.old_lines > max_ghost then
+            table.insert(virt_lines, {
+              { string.format("  … +%d more deleted line(s)", #h.old_lines - max_ghost), "Comment" },
+            })
+          end
+        else
           table.insert(virt_lines, {
-            { string.format("  … +%d more deleted line(s)", #h.old_lines - max_ghost), "Comment" },
+            { string.format("  ▾ %d line(s) deleted here%s (press <leader>mdi to preview)", h.old_count, sem_tag), "SuperMarkdownDiffBadgeDelete" },
           })
         end
-      else
-        table.insert(virt_lines, {
-          { string.format("  ▾ %d line(s) deleted here%s (press <leader>mdi to preview)", h.old_count, sem_tag), "SuperMarkdownDiffBadgeDelete" },
-        })
       end
 
-      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
+      local del_ext = {
         sign_text = "▎-",
         sign_hl_group = "SuperMarkdownDiffSignDelete",
-        virt_lines = virt_lines,
-        virt_lines_above = not h.at_eof,
-        priority = 95,
-      })
+        priority = 135,
+      }
+      if virt_lines and #virt_lines > 0 then
+        del_ext.virt_lines = virt_lines
+        del_ext.virt_lines_above = not h.at_eof
+      end
+      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, del_ext)
     end
   end
 end
@@ -1114,7 +1179,7 @@ function M.render(bufnr, opts)
   local analysis = analyzer.analyze(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local mmd_ranges = get_mermaid_ranges(lines)
-  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges)
+  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges, opts.split_green_mode == true)
   notify_ui_refresh(bufnr)
 end
 
@@ -1250,7 +1315,7 @@ function M.close_diff_split(tabpage)
     end)
   end
 
-  -- Restore/remove temporary `q` close keymap on source_buf if no other diff split uses it
+  -- Restore/remove temporary split keymaps (`q`, `Q`, `<Esc>`, `<C-n>`, `<C-p>`) on source_buf if no other diff split uses it
   if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
     local still_used = false
     for _, other in pairs(split_sessions) do
@@ -1260,17 +1325,20 @@ function M.close_diff_split(tabpage)
       end
     end
     if not still_used then
-      pcall(vim.keymap.del, "n", "q", { buffer = sess.source_buf })
-      if sess.prev_source_q and sess.prev_source_q.rhs then
-        local pq = sess.prev_source_q
-        pcall(vim.keymap.set, "n", "q", pq.callback or pq.rhs, {
-          buffer = sess.source_buf,
-          silent = pq.silent == 1,
-          noremap = pq.noremap == 1,
-          nowait = pq.nowait == 1,
-          expr = pq.expr == 1,
-          desc = pq.desc,
-        })
+      local saved = sess.prev_source_keys or {}
+      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-n>", "<C-p>" }) do
+        pcall(vim.keymap.del, "n", key, { buffer = sess.source_buf })
+        local prev_m = saved[key]
+        if prev_m and (prev_m.callback or prev_m.rhs) then
+          pcall(vim.keymap.set, "n", key, prev_m.callback or prev_m.rhs, {
+            buffer = sess.source_buf,
+            silent = prev_m.silent == 1,
+            noremap = prev_m.noremap == 1,
+            nowait = prev_m.nowait == 1,
+            expr = prev_m.expr == 1,
+            desc = prev_m.desc,
+          })
+        end
       end
     end
   end
@@ -1289,6 +1357,15 @@ function M.close_diff_split(tabpage)
 
   if sess.prev_tab and vim.api.nvim_tabpage_is_valid(sess.prev_tab) then
     pcall(vim.api.nvim_set_current_tabpage, sess.prev_tab)
+  end
+
+  -- Restore previous diff overlay state on source_buf after closing split diff
+  if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
+    if sess.prev_diff_enabled then
+      pcall(M.render, sess.source_buf, { base_ref = sess.prev_diff_base, show_inline_deleted = sess.prev_show_inline })
+    else
+      pcall(M.clear, sess.source_buf)
+    end
   end
 
   return true
@@ -1369,30 +1446,45 @@ function M.open_diff_split(bufnr, base_ref)
 
   -- Enable Neovim native diff mode on both panes with clean diff foldtext & winbars
   local function format_winbars(lbl, cur_hunks, cur_stats)
-    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [q] close · [b] base · [A] stage · [X] revert ", lbl, file_name)
+    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [<C-n>/<C-p>] jump · [b] base · [A] stage · [X] revert · [q/<Esc>] close ", lbl, file_name)
     local delta_str = (#cur_hunks > 0)
       and string.format("+%d ~%d -%d · %d hunk(s)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
       or "No differences"
-    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  ]c/[c jump · [q] close ", file_name, delta_str)
+    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  [<C-n>/<C-p>] jump · [q/<Esc>] close ", file_name, delta_str)
     pcall(vim.api.nvim_set_option_value, "winbar", left_wb, { win = left_win })
     pcall(vim.api.nvim_set_option_value, "winbar", right_wb, { win = right_win })
   end
+
+  local prev_diff_st = diff_states[bufnr] and vim.deepcopy(diff_states[bufnr]) or nil
 
   vim.api.nvim_win_call(left_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = left_win })
     pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = left_win })
+    pcall(
+      vim.api.nvim_set_option_value,
+      "winhighlight",
+      "DiffAdd:SuperMarkdownDiffSplitDelLine,DiffChange:SuperMarkdownDiffSplitDelLine,DiffText:SuperMarkdownDiffSplitDelWord,DiffDelete:SuperMarkdownDiffSplitFiller",
+      { win = left_win }
+    )
   end)
   vim.api.nvim_win_call(right_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = right_win })
     pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = right_win })
+    pcall(
+      vim.api.nvim_set_option_value,
+      "winhighlight",
+      "DiffAdd:SuperMarkdownDiffSplitAddLine,DiffChange:SuperMarkdownDiffSplitAddLine,DiffText:SuperMarkdownDiffSplitAddWord,DiffDelete:SuperMarkdownDiffSplitDelLine",
+      { win = right_win }
+    )
   end)
   format_winbars(source_label, hunks, stats)
 
-  -- Also render in-buffer diff signs/highlights on the right working pane (without duplicate
-  -- inline ghost deleted lines, since the left split already shows the full base text side-by-side)
-  pcall(M.render, bufnr, { base_ref = base_ref, show_inline_deleted = false })
+  -- Paint unmistakable Red backgrounds on deleted/old lines in the left pane and Green backgrounds
+  -- on added/new lines in the right pane (at priority 130 so they stay visible on headings & codeblocks)
+  apply_base_split_extmarks(base_buf, hunks, get_diff_opts())
+  pcall(M.render, bufnr, { base_ref = base_ref, show_inline_deleted = false, split_green_mode = true })
 
   -- Focus the editable right pane and jump straight to the first changed hunk so diff is immediately visible
   vim.api.nvim_set_current_win(right_win)
@@ -1404,14 +1496,16 @@ function M.open_diff_split(bufnr, base_ref)
     pcall(vim.cmd, "diffupdate")
   end
 
-  local prev_source_q = nil
+  local prev_source_keys = {}
   pcall(function()
-    local m = vim.api.nvim_buf_call(bufnr, function()
-      return vim.fn.maparg("q", "n", false, true)
+    vim.api.nvim_buf_call(bufnr, function()
+      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-n>", "<C-p>" }) do
+        local m = vim.fn.maparg(key, "n", false, true)
+        if type(m) == "table" and m.buffer == 1 and (m.rhs or m.callback) then
+          prev_source_keys[key] = m
+        end
+      end
     end)
-    if type(m) == "table" and m.buffer == 1 and (m.rhs or m.callback) then
-      prev_source_q = m
-    end
   end)
 
   local sess = {
@@ -1422,19 +1516,108 @@ function M.open_diff_split(bufnr, base_ref)
     base_buf = base_buf,
     base_win = left_win,
     base_ref = base_ref,
-    prev_source_q = prev_source_q,
+    prev_source_keys = prev_source_keys,
+    prev_diff_enabled = prev_diff_st and prev_diff_st.enabled == true or false,
+    prev_diff_base = prev_diff_st and prev_diff_st.base_ref or nil,
+    prev_show_inline = prev_diff_st and prev_diff_st.show_inline_deleted or nil,
   }
   split_sessions[diff_tab] = sess
 
-  -- Allow pressing `q` from the right working pane too to quit back from the split diff
-  vim.keymap.set("n", "q", function()
-    local cur_t = vim.api.nvim_get_current_tabpage()
-    if split_sessions[cur_t] then
-      M.close_diff_split(cur_t)
-    else
-      vim.api.nvim_feedkeys("q", "n", false)
+  local function jump_diff_split(dir)
+    local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+    local cur_hunks = M.compute_diff(bufnr, active_ref)
+    if not cur_hunks or #cur_hunks == 0 then
+      vim.notify("SuperMarkdown: No changes detected against " .. active_ref, vim.log.levels.INFO)
+      return
     end
-  end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: Quit Side-by-Side Diff Split" })
+
+    local cur_win = vim.api.nvim_get_current_win()
+    local on_left = (cur_win == left_win)
+    local cur_line = vim.api.nvim_win_get_cursor(cur_win)[1]
+    local target_idx = nil
+    local wrapped = false
+
+    local function hunk_anchor(h)
+      if on_left then
+        return math.max(1, h.old_start or 1)
+      end
+      return math.max(1, h.start_line or 1)
+    end
+
+    if dir > 0 then
+      for idx, h in ipairs(cur_hunks) do
+        if hunk_anchor(h) > cur_line then
+          target_idx = idx
+          break
+        end
+      end
+      if not target_idx then
+        target_idx = 1
+        wrapped = true
+      end
+    else
+      for idx = #cur_hunks, 1, -1 do
+        if hunk_anchor(cur_hunks[idx]) < cur_line then
+          target_idx = idx
+          break
+        end
+      end
+      if not target_idx then
+        target_idx = #cur_hunks
+        wrapped = true
+      end
+    end
+
+    local h = cur_hunks[target_idx]
+    if right_win and vim.api.nvim_win_is_valid(right_win) and vim.api.nvim_buf_is_valid(bufnr) then
+      local r_total = math.max(1, vim.api.nvim_buf_line_count(bufnr))
+      local r_line = math.max(1, math.min(r_total, h.start_line or 1))
+      pcall(vim.api.nvim_win_set_cursor, right_win, { r_line, 0 })
+    end
+    if left_win and vim.api.nvim_win_is_valid(left_win) and vim.api.nvim_buf_is_valid(base_buf) then
+      local l_total = math.max(1, vim.api.nvim_buf_line_count(base_buf))
+      local l_line = math.max(1, math.min(l_total, h.old_start or 1))
+      pcall(vim.api.nvim_win_set_cursor, left_win, { l_line, 0 })
+    end
+    pcall(vim.cmd, "normal! zvzz")
+    pcall(vim.cmd, "syncbind")
+    vim.notify(
+      string.format(
+        "SuperMarkdown Diff: Hunk %d/%d (L%d)%s · <C-n>/<C-p> jump",
+        target_idx,
+        #cur_hunks,
+        h.start_line or 1,
+        wrapped and " [wrapped]" or ""
+      ),
+      vim.log.levels.INFO
+    )
+  end
+
+  -- Allow pressing `q`, `Q`, or `<Esc>` in Normal mode from the right working pane to quit back from the split diff
+  for _, close_key in ipairs({ "q", "Q", "<Esc>" }) do
+    vim.keymap.set("n", close_key, function()
+      local cur_t = vim.api.nvim_get_current_tabpage()
+      if split_sessions[cur_t] then
+        M.close_diff_split(cur_t)
+      else
+        local raw = vim.api.nvim_replace_termcodes(close_key, true, false, true)
+        vim.api.nvim_feedkeys(raw, "n", false)
+      end
+    end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: Quit Side-by-Side Diff Split" })
+  end
+
+  -- Allow pressing `<C-n>` (next change) and `<C-p>` (prev change) in Normal mode from the right working pane
+  for _, nav in ipairs({ { key = "<C-n>", dir = 1, desc = "Next Diff Hunk" }, { key = "<C-p>", dir = -1, desc = "Previous Diff Hunk" } }) do
+    vim.keymap.set("n", nav.key, function()
+      local cur_t = vim.api.nvim_get_current_tabpage()
+      if split_sessions[cur_t] then
+        jump_diff_split(nav.dir)
+      else
+        local raw = vim.api.nvim_replace_termcodes(nav.key, true, false, true)
+        vim.api.nvim_feedkeys(raw, "n", false)
+      end
+    end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: " .. nav.desc })
+  end
 
   -- Clean up temporary keymap if user closes the diff tab via :tabclose
   local close_aug = vim.api.nvim_create_augroup("SuperMarkdownDiffSplit_" .. diff_tab, { clear = true })
@@ -1464,12 +1647,17 @@ function M.open_diff_split(bufnr, base_ref)
       vim.bo[base_buf].modifiable = false
       vim.bo[base_buf].readonly = true
       pcall(function() require("super-markdown.render").render(base_buf) end)
-      pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false })
+      apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts())
+      pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true })
       format_winbars(updated_lbl or active_ref, cur_hunks, cur_stats)
       vim.cmd("diffupdate")
     end
   end
   vim.keymap.set("n", "q", function() M.close_diff_split(diff_tab) end, left_opts)
+  vim.keymap.set("n", "Q", function() M.close_diff_split(diff_tab) end, left_opts)
+  vim.keymap.set("n", "<Esc>", function() M.close_diff_split(diff_tab) end, left_opts)
+  vim.keymap.set("n", "<C-n>", function() jump_diff_split(1) end, left_opts)
+  vim.keymap.set("n", "<C-p>", function() jump_diff_split(-1) end, left_opts)
   vim.keymap.set("n", "a", function()
     local line = vim.api.nvim_win_get_cursor(right_win)[1]
     review.review_approve(bufnr, line)
@@ -1508,13 +1696,13 @@ function M.open_diff_split(bufnr, base_ref)
 
   if #hunks == 0 then
     vim.notify(
-      string.format("SuperMarkdown Side-by-Side Diff (%s ↔ Working): No differences · Press 'b' in left pane to pick another branch/base, or 'q' to close", source_label),
+      string.format("SuperMarkdown Side-by-Side Diff (%s ↔ Working): No differences · Press 'b' in left pane to pick another branch/base, or 'q'/'<Esc>' to close", source_label),
       vim.log.levels.INFO
     )
   else
     vim.notify(
       string.format(
-        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · ]c/[c to jump · 'q' or <leader>mds to close",
+        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · <C-n>/<C-p> or ]c/[c to jump · 'q'/'<Esc>' to close",
         source_label,
         #hunks,
         stats.added or 0,
