@@ -197,6 +197,7 @@ M.defaults = {
     },
     backend = "auto", -- "auto" (wezterm/kitty/ghostty graphics or ascii), "wezterm", "kitty", "graphics", "ascii", "browser"
     api_url = "https://mermaid.ink/svg/",
+    allow_cloud = false, -- privacy-first: opt-in to send diagrams to third-party api_url when local mmdc is unavailable
     theme = "neutral", -- "neutral" (subtle & muted), "dark", "default", "forest"
     cache_dir = vim.fn.stdpath("cache") .. "/super_markdown/mermaid",
     preview_win = {
@@ -322,17 +323,17 @@ M.defaults = {
     show_border = true,   -- show subtle bottom border under stacked headers
   },
 
-  -- Keybindings
+  -- Keybindings (prefix-collision-free so which-key submenus open reliably)
   keymaps = {
-    toggle_render = "<leader>mr",
+    toggle_render = "<leader>mT",
     toggle_auto_render = "<leader>mA",
     toggle_scroll_sync = "<leader>mY",
     toggle_focus = "<leader>mf",
-    toggle_skim = "<leader>msm",
+    toggle_skim = "<leader>mX",
     toggle_sticky = "<leader>mH",
     toggle_scroll_to_top = "<leader>mzT",
     eyeball = "<leader>mE",
-    toggle_zen = "<leader>mz",
+    toggle_zen = "<leader>mzz",
     preview_pane = "<leader>mv",
     web_preview = "<leader>mW",
     web_preview_side = "<leader>mB",
@@ -366,7 +367,7 @@ M.defaults = {
     llm_tests = "<leader>mgt",
     llm_review = "<leader>mgr",
     run_block = "<leader>mR",
-    diff_toggle = "<leader>md",
+    diff_toggle = "<leader>mdd",
     diff_dashboard = "<leader>mdc",
     diff_split = "<leader>mds",
     diff_inline = "<leader>mdi",

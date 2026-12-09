@@ -56,6 +56,17 @@ function M.compile(mermaid_code, callback)
 end
 
 function M.compile_via_api(mermaid_code, hash, svg_path, png_path, callback)
+  -- Privacy-first: do not send diagram source to third-party cloud endpoints unless explicitly opted in
+  if not (config.options and config.options.mermaid and config.options.mermaid.allow_cloud == true) then
+    callback("Cloud Mermaid API disabled (set mermaid.allow_cloud = true to enable)", {
+      png = nil,
+      svg = nil,
+      hash = hash,
+      ascii = ascii.render(mermaid_code),
+    })
+    return
+  end
+
   local theme = config.options.mermaid.theme or "dark"
   local payload = vim.fn.json_encode({
     code = mermaid_code,

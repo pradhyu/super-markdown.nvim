@@ -1722,7 +1722,7 @@ end
   local k_seq = gfx.build_kitty_sequence(fake_png_bytes, { id = 42, row = 5, col = 3, cols = 40, rows = 10 })
   assert_eq(k_seq:find("\027_Ga=T,f=100,t=d,i=42,c=40,r=10,C=1,q=2", 1, true) ~= nil, true, "Kitty transmit sequence contains proper flags")
   assert_eq(k_seq:find("\027[5;3H", 1, true) ~= nil, true, "Kitty sequence positions cursor at target row/col")
-  assert_eq(gfx.build_kitty_delete(42), "\027_Ga=d,d=i,i=42,q=2\027\\", "Kitty delete sequence targets image ID")
+  assert_eq(gfx.build_kitty_delete(42), "\027_Ga=d,d=I,i=42,q=2\027\\", "Kitty delete sequence targets image ID and frees memory")
 
   local i_seq = gfx.build_iterm2_sequence(fake_png_bytes, { row = 5, col = 3, cols = 40, rows = 10 })
   assert_eq(i_seq:find("\027]1337;File=inline=1;", 1, true) ~= nil, true, "iTerm2 OSC 1337 sequence formatted properly")
@@ -1809,7 +1809,7 @@ end
     local d = em[4]
     if d.virt_lines and #d.virt_lines >= 5 then
       local first_txt = d.virt_lines[1][1] and d.virt_lines[1][1][1] or ""
-      if first_txt:find("Mermaid PNG", 1, true) then
+      if first_txt:find("[mmdc", 1, true) or first_txt:find("Mermaid PNG", 1, true) then
         has_png_virt = true
       end
     end

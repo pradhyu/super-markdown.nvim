@@ -26,6 +26,7 @@ local statusline = require("super-markdown.statusline")
 local sticky = require("super-markdown.sticky")
 
 local M = {}
+local last_user_opts = {}
 
 local function purge_buffer_autocmds(bufnr)
   pcall(vim.api.nvim_create_augroup, "SuperMarkdownBuf_" .. bufnr, { clear = true })
@@ -44,7 +45,10 @@ local function purge_buffer_autocmds(bufnr)
 end
 
 function M.setup(user_opts)
-  config.setup(user_opts)
+  if user_opts ~= nil then
+    last_user_opts = vim.deepcopy(user_opts)
+  end
+  config.setup(last_user_opts)
   highlights.setup()
   pcall(function() require("super-markdown.mermaid.termaid").clear_cache() end)
   pcall(function() require("super-markdown.mermaid.mmdc").clear_cache() end)
@@ -315,6 +319,7 @@ function M.setup_buffer_keymaps(bufnr)
 end
 
 function M.reload()
+  local saved_user_opts = vim.deepcopy(last_user_opts or {})
   pcall(function()
     preview_pane.stop_auto_refresh()
     if toc_sidebar.is_open() then
@@ -341,7 +346,7 @@ function M.reload()
   pcall(vim.cmd, "runtime! plugin/super-markdown.lua")
 
   local reloaded = require("super-markdown")
-  reloaded.setup({})
+  reloaded.setup(saved_user_opts)
 
   -- Re-attach render, folds, and keymaps to all existing markdown buffers
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do

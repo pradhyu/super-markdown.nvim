@@ -57,7 +57,7 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
 6. **AI Agent Spec Eyeballing & Human Review Engine**:
    - As Markdown becomes the new code for specification-driven agent workflows, humans must quickly verify, review, and eyeball agent-generated files.
    - **Interactive Spec Eyeballer & Scorecard HUD** (`:SuperMarkdown eyeball` / `<leader>mE`): Bird's-eye metrics, read/skim times, readiness scorecard, and interactive section review table (`<CR>`, `a`, `r`, `q`, `s`, `e`).
-   - **Executive Skim / X-Ray Mode** (`:SuperMarkdown skim` / `<leader>msm`): Dims paragraph prose, letting structural headings, tables, BDD scenarios, callouts, and diagrams pop for 10x-speed reviews.
+   - **Executive Skim / X-Ray Mode** (`:SuperMarkdown skim` / `<leader>mX`): Dims paragraph prose, letting structural headings, tables, BDD scenarios, callouts, and diagrams pop for 10x-speed reviews.
    - **AI Boilerplate & Fluff Radar**: Identifies and dims conversational chatbot filler (`"Certainly!"`, `"Without further ado"`).
    - **Critical Hazard Radar** (`]w` / `[w`): Flags destructive operations (`rm -rf`, `DROP TABLE`, `kill -9`), hardcoded credentials, security bypasses, and breaking changes.
    - **Acceptance Criteria & BDD Scenarios** (`]s` / `[s`): Formatted badges for Given / When / Then steps and `AC-*` codes.
@@ -193,7 +193,7 @@ super-markdown.nvim/
   If cached PNG exists, skip network/CLI and display immediately.
 - **Compilation Cascade**:
   1. Local CLI: Check for `mmdc` executable in `$PATH`.
-  2. Cloud API: Async HTTPS POST to `https://mermaid.ink/svg/<base64>` or `kroki.io` using `vim.system({"curl", ...})`.
+  2. Cloud API (opt-in via `mermaid.allow_cloud = true`, disabled by default for spec privacy): Async HTTPS POST to `https://mermaid.ink/svg/<base64>` using `vim.system({"curl", ...})`.
   3. Image conversion: Uses `/usr/bin/magick` (or `rsvg-convert`) to convert SVG to high-res PNG.
   4. Text / ASCII Engines:
      - **Termaid Engine** (`renderer = "termaid"` or `"auto"`): When `termaid` is installed, uses `termaid --format styled-json` for A* edge-routed 2D terminal diagrams with live extmark style mapping (`node`, `edge`, `arrow`, `label`, `edge_label`, `subgraph`) across 18 Mermaid diagram types.
@@ -281,7 +281,7 @@ super-markdown.nvim/
 
 - **Git Index Staging Queue & Multi-Base Diff Engine (`spec/diff.lua`)**:
   - **Default Base = Git Index (`diff.base_ref = "index"`)**: Compares working tree against staged Git index (`:0`) so staged hunks drop out of the unreviewed queue while unstaged edits remain highlighted.
-  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, colorscheme-blended green/amber/red backgrounds, inline deleted ghost lines (`<leader>mdi`), rendered side-by-side diff split (`<leader>mds`), and an upgraded Diff Review HUD (`<leader>mdc`).
+  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, unmistakable green-add / red-delete backgrounds (at priority 130/140 above heading & codeblock fills), inline deleted ghost lines (`<leader>mdi`), rendered side-by-side diff split (`<leader>mds` with `<C-j>`/`<C-k>` hunk nav, live `<leader>mda`/`A` hunk approval, and `q`/`<Esc>` quit from either pane), and an upgraded Diff Review HUD (`<leader>mdc`).
   - **Hunk & Section Triage**: Accept & stage hunk into Git index (`<leader>mda`, `git apply --cached` when `stage_on_accept = true`), unstage hunk back to unreviewed queue (`<leader>mdu`), revert hunk (`<leader>mdx`), accept/stage entire section (`<leader>mdA`), revert entire section (`<leader>mdX`), and auto-advance to the next unreviewed hunk (`auto_advance_on_triage = true`).
   - **Base Cycling & Branch Picker**: Cycle `index ➔ HEAD ➔ checkpoint` (`<leader>mdb`) or pick any git branch, `merge-base`, commit, index, `HEAD`, or local checkpoint (`<leader>mdB` / `:SuperMarkdown diff_base_picker`).
 - **Incremental Review Checkpoints & Auto-Checkpointing (`spec/checkpoint.lua`)**:
@@ -321,18 +321,19 @@ flowchart LR
 
 ## 4. Keybindings & User Experience
 
-> **Prefix-Safe Keybindings**: Buffer-local keymaps automatically omit `nowait = true` on any key sequence that is a prefix of other keymaps (`<leader>md`, `<leader>mr`, `<leader>ms`, `<leader>mz`) so `which-key` submenus and multi-key chords remain accessible.
+> **Prefix-Collision-Free Keybindings**: Default keymaps have zero prefix collisions (`<leader>md`, `<leader>mr`, and `<leader>mz` are pure `which-key` submenus), and buffer-local keymaps automatically omit `nowait = true` on any custom user-defined prefix sequence.
 
 ### 4.1 Core Rendering, Navigation & Authoring
 
 | Mode | Keymap | Command | Description |
 | :--- | :--- | :--- | :--- |
-| Normal | `<leader>mr` | `:SuperMarkdown toggle` | Toggle in-buffer rendering |
+| Normal | `<leader>mT` | `:SuperMarkdown toggle` | Toggle in-buffer rendering |
 | Normal | `<leader>mv` / `<leader>mV` | `:SuperMarkdown preview` / `reader_mode` | Toggle Live Preview Pane / Enter Reader Mode |
 | Normal | `<leader>mW` / `<leader>mB` | `:SuperMarkdown web_preview` | Open Live Browser Preview / Side-by-Side Browser Preview |
 | Normal | `<leader>mo` / `<leader>ms` | `:SuperMarkdown toc` / `toc_sidebar` | Open TOC Picker / Toggle TOC Sidebar |
 | Normal | `<leader>mH` | `:SuperMarkdown sticky [last\|stack]` | Toggle Sticky Stacked Headers (or switch compact `last` / `stack` mode) |
-| Normal | `<leader>mf` / `<leader>mz` | `:SuperMarkdown focus` / `zen` | Toggle Focus Mode / Reading Focus Zoom |
+| Normal | `<leader>mf` / `<leader>mX` | `:SuperMarkdown focus` / `skim` | Toggle Focus Mode / Executive Skim Mode |
+| Normal | `<leader>mzz` | `:SuperMarkdown zen` | Toggle Reading Focus Zoom |
 | Normal | `<leader>mp` / `<leader>mm` | `:SuperMarkdown mermaid` / `mermaid_renderer` | Preview Mermaid diagram / Cycle renderer |
 | Normal | `<leader>mx` | `:SuperMarkdown checkbox_toggle` | Toggle/cycle checkbox under cursor |
 | Normal | `<leader>mtf` | `:SuperMarkdown table_format` | Auto-format current Markdown table |
@@ -345,9 +346,9 @@ flowchart LR
 
 | Mode | Keymap | Command | Description |
 | :--- | :--- | :--- | :--- |
-| Normal | `<leader>md` | `:SuperMarkdown diff` | Toggle Git Spec change highlights |
+| Normal | `<leader>mdd` | `:SuperMarkdown diff` | Toggle Git Spec change highlights |
 | Normal | `<leader>mdc` | `:SuperMarkdown diff_hud` | Open Agent Spec Changes & Review HUD |
-| Normal | `<leader>mds` | `:SuperMarkdown diff_split` | Toggle rendered side-by-side Git diff |
+| Normal | `<leader>mds` | `:SuperMarkdown diff_split` | Toggle rendered side-by-side Git diff (`<C-j>`/`<C-k>` jump, `q`/`<Esc>` close) |
 | Normal | `<leader>mdi` | `:SuperMarkdown diff_inline` | Toggle inline deleted/previous ghost lines |
 | Normal | `<leader>mdk` | `:SuperMarkdown checkpoint` | Set local review checkpoint (`Since Last Review`) |
 | Normal | `<leader>mdb` | `:SuperMarkdown diff_base` | Cycle diff base (`index ➔ HEAD ➔ checkpoint`) |

@@ -11,6 +11,18 @@ function M.get_namespace()
   return NS_ID
 end
 
+function M.invalidate_cache(bufnr)
+  if bufnr then
+    if buf_states[bufnr] then
+      buf_states[bufnr].changes_cache = nil
+    end
+  else
+    for _, st in pairs(buf_states) do
+      st.changes_cache = nil
+    end
+  end
+end
+
 function M.is_enabled(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local st = buf_states[bufnr]
@@ -434,42 +446,67 @@ function M.setup_provider()
       local prio = (config.options and config.options.focus and config.options.focus.priority) or 250
 
       -- Special "changes" scope: keep all diff hunks (+ 1 line context) and their section headings bright;
-      -- dim all unchanged lines in the viewport.
+      -- dim all unchanged lines in the viewport. Cached by (changedtick, base_ref, ctx) so redraws stay O(viewport).
       if cur_scope == "changes" then
         local ok_df, spec_diff = pcall(require, "super-markdown.spec.diff")
-        local ok_an, analyzer = pcall(require, "super-markdown.spec.analyzer")
-        local hunks = (ok_df and spec_diff.compute_diff and spec_diff.compute_diff(bufnr)) or {}
-        if #hunks == 0 then
-          return
-        end
-        local keep_line = {}
+        local base_ref = (ok_df and spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or ""
         local ctx = (config.options and config.options.focus and config.options.focus.changes_context) or 1
-        local total_l = vim.api.nvim_buf_line_count(bufnr)
-        for _, h in ipairs(hunks) do
-          local hs = math.max(1, (h.start_line or 1) - ctx)
-          local he = math.min(total_l, (h.end_line or h.start_line or 1) + ctx)
-          for l = hs, he do
-            keep_line[l] = true
-          end
-        end
-        if ok_an and analyzer and analyzer.analyze then
-          local analysis = analyzer.analyze(bufnr)
-          for _, sec in ipairs((analysis and analysis.sections) or {}) do
-            local sec_has_change = sec.approval_stale == true
-            if not sec_has_change then
-              for _, h in ipairs(hunks) do
-                local hs = h.start_line or 1
-                local he = h.end_line or hs
-                if hs <= sec.end_lnum and he >= sec.lnum then
-                  sec_has_change = true
-                  break
+        local keep_line = nil
+        local has_hunks = false
+
+        if
+          st.changes_cache
+          and st.changes_cache.tick == tick
+          and st.changes_cache.base_ref == base_ref
+          and st.changes_cache.ctx == ctx
+        then
+          keep_line = st.changes_cache.keep_line
+          has_hunks = st.changes_cache.has_hunks
+        else
+          local ok_an, analyzer = pcall(require, "super-markdown.spec.analyzer")
+          local hunks = (ok_df and spec_diff.compute_diff and spec_diff.compute_diff(bufnr)) or {}
+          has_hunks = #hunks > 0
+          keep_line = {}
+          if has_hunks then
+            local total_l = vim.api.nvim_buf_line_count(bufnr)
+            for _, h in ipairs(hunks) do
+              local hs = math.max(1, (h.start_line or 1) - ctx)
+              local he = math.min(total_l, (h.end_line or h.start_line or 1) + ctx)
+              for l = hs, he do
+                keep_line[l] = true
+              end
+            end
+            if ok_an and analyzer and analyzer.analyze then
+              local analysis = analyzer.analyze(bufnr)
+              for _, sec in ipairs((analysis and analysis.sections) or {}) do
+                local sec_has_change = sec.approval_stale == true
+                if not sec_has_change then
+                  for _, h in ipairs(hunks) do
+                    local hs = h.start_line or 1
+                    local he = h.end_line or hs
+                    if hs <= sec.end_lnum and he >= sec.lnum then
+                      sec_has_change = true
+                      break
+                    end
+                  end
+                end
+                if sec_has_change and sec.lnum then
+                  keep_line[sec.lnum] = true
                 end
               end
             end
-            if sec_has_change and sec.lnum then
-              keep_line[sec.lnum] = true
-            end
           end
+          st.changes_cache = {
+            tick = tick,
+            base_ref = base_ref,
+            ctx = ctx,
+            keep_line = keep_line,
+            has_hunks = has_hunks,
+          }
+        end
+
+        if not has_hunks then
+          return
         end
 
         -- Apply dim extmarks to contiguous unchanged spans in [top .. bottom] (0-based)

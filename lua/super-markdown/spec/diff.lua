@@ -496,6 +496,12 @@ end
 function M.invalidate_cache(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   diff_compute_cache[bufnr] = nil
+  pcall(function()
+    local focus_mod = require("super-markdown.focus")
+    if focus_mod.invalidate_cache then
+      focus_mod.invalidate_cache(bufnr)
+    end
+  end)
   if vim.api.nvim_buf_is_valid(bufnr) then
     local file_path = vim.api.nvim_buf_get_name(bufnr)
     if file_path ~= "" then

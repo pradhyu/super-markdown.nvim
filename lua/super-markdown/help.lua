@@ -29,7 +29,7 @@ local function build_sections(context)
   local k_reader = km.reader_mode or "<leader>mV"
   local k_sidebar = km.toc_sidebar or "<leader>ms"
   local k_toc = km.toc or "<leader>mo"
-  local k_render = km.toggle_render or "<leader>mr"
+  local k_render = km.toggle_render or "<leader>mT"
   local k_auto_render = km.toggle_auto_render or "<leader>mA"
   local k_scroll_sync = km.toggle_scroll_sync or "<leader>mY"
   local k_mmd_toggle = km.toggle_mermaid_renderer or "<leader>mm"
@@ -42,9 +42,9 @@ local function build_sections(context)
   local k_auto = km.auto_refresh or "<leader>ma"
   local k_sticky = km.toggle_sticky or "<leader>mH"
   local k_focus = km.toggle_focus or "<leader>mf"
-  local k_zen = km.toggle_zen or "<leader>mz"
+  local k_zen = km.toggle_zen or "<leader>mzz"
   local k_checkbox = km.toggle_checkbox or "<leader>mx"
-  local k_diff = km.diff_toggle or "<leader>md"
+  local k_diff = km.diff_toggle or "<leader>mdd"
 
   local sidebar_sec = {
     id = "sidebar",
