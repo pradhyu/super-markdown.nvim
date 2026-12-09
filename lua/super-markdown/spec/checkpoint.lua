@@ -167,7 +167,7 @@ function M.get_checkpoint_lines(bufnr)
   return nil, nil
 end
 
---- Record a section's content hash upon human approval (REQ-08)
+--- Record a section's content hash and body snapshot upon human approval (REQ-08)
 --- @param bufnr number
 --- @param sec table section from analyzer { title, lnum, end_lnum }
 function M.record_section_approval(bufnr, sec)
@@ -175,6 +175,18 @@ function M.record_section_approval(bufnr, sec)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local slug = M.slugify(sec.title)
   if slug == "" then return end
+
+  local s = math.max(1, sec.lnum or 1)
+  local e = math.min(#lines, sec.end_lnum or #lines)
+  local snapshot = {}
+  for i = s, e do
+    local l = lines[i] or ""
+    if not l:match("^%s*>%s*%[!APPROVED%]")
+      and not l:match("^%s*>%s*%[!REJECTED%]")
+      and not l:match("^%s*>%s*%[!REVIEW%]") then
+      table.insert(snapshot, l)
+    end
+  end
 
   local hash = M.section_hash(lines, sec.lnum, sec.end_lnum)
   local existing, _, abs = load_record(bufnr)
@@ -184,8 +196,26 @@ function M.record_section_approval(bufnr, sec)
     title = sec.title,
     hash = hash,
     approved_at = os.time(),
+    lines = snapshot,
   }
   save_record(bufnr, rec)
+end
+
+--- Return the saved approved snapshot lines for a section (for Approval Drift diffing)
+--- @param bufnr number
+--- @param sec table|string section table or title
+--- @return string[]|nil lines, table|nil meta
+function M.get_section_approved_lines(bufnr, sec)
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr) and sec) then return nil, nil end
+  local rec = load_record(bufnr)
+  if not (rec and rec.approved_hashes) then return nil, nil end
+  local title = type(sec) == "table" and sec.title or tostring(sec)
+  local slug = M.slugify(title)
+  local saved = rec.approved_hashes[slug]
+  if saved and type(saved.lines) == "table" then
+    return vim.deepcopy(saved.lines), { title = saved.title, approved_at = saved.approved_at, hash = saved.hash }
+  end
+  return nil, nil
 end
 
 --- Remove a section's approval hash (e.g. when rejected/revision requested)

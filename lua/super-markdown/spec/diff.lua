@@ -15,7 +15,10 @@ local split_sessions = {} -- tabpage -> { source_buf, source_win, base_buf, base
 local function get_diff_opts()
   local opts = (config.options and config.options.diff) or {}
   return {
-    base_ref = opts.base_ref or "HEAD",
+    base_ref = opts.base_ref or "index",
+    stage_on_accept = opts.stage_on_accept ~= false,
+    auto_advance_on_triage = opts.auto_advance_on_triage ~= false,
+    auto_checkpoint_on_dispatch = opts.auto_checkpoint_on_dispatch ~= false,
     show_inline_deleted = opts.show_inline_deleted ~= false,
     word_diff = opts.word_diff ~= false,
     line_highlights = opts.line_highlights ~= false,
@@ -85,6 +88,8 @@ local function lua_line_diff(old_lines, new_lines)
       end
 
       local at_eof = (h_type == "delete") and (n_start > n_len)
+      local raw_sa = del_count == 0 and math.max(0, o_start - 1) or o_start
+      local raw_sb = add_count == 0 and math.max(0, n_start - 1) or n_start
       table.insert(hunks, {
         type = h_type,
         start_line = at_eof and math.max(1, n_len) or math.max(1, n_start),
@@ -93,6 +98,10 @@ local function lua_line_diff(old_lines, new_lines)
         old_start = o_start,
         old_count = del_count,
         new_count = add_count,
+        raw_start_a = raw_sa,
+        raw_count_a = del_count,
+        raw_start_b = raw_sb,
+        raw_count_b = add_count,
         old_lines = old_hunk_lines,
         new_lines = new_hunk_lines,
       })
@@ -176,6 +185,10 @@ function M.diff_lines(old_lines, new_lines)
       old_start = start_a,
       old_count = count_a,
       new_count = count_b,
+      raw_start_a = start_a,
+      raw_count_a = count_a,
+      raw_start_b = start_b,
+      raw_count_b = count_b,
       old_lines = old_hunk_lines,
       new_lines = new_hunk_lines,
     })
@@ -323,10 +336,160 @@ local function build_ghost_line_chunks(prefix, text, word_spans)
   return chunks
 end
 
-local git_file_cache = {} -- file_path -> { is_git = bool, dir = string, rel_path = string }
-local git_head_cache = {} -- key (file_path:base_ref) -> { old_lines = table|nil, ts = number }
+--- Compute token-level Jaccard similarity (0.0 - 1.0) between two lines for smart word-diff pairing
+--- @param a string
+--- @param b string
+--- @return number
+local function line_similarity(a, b)
+  if not a or not b then return 0 end
+  if a == b then return 1 end
+  local set_a, count_a = {}, 0
+  for w in a:lower():gmatch("[%w_]+") do
+    if not set_a[w] then
+      set_a[w] = true
+      count_a = count_a + 1
+    end
+  end
+  local set_b, count_b, inter = {}, 0, 0
+  for w in b:lower():gmatch("[%w_]+") do
+    if not set_b[w] then
+      set_b[w] = true
+      count_b = count_b + 1
+      if set_a[w] then
+        inter = inter + 1
+      end
+    end
+  end
+  local union = count_a + count_b - inter
+  if union == 0 then return 0 end
+  return inter / union
+end
+
+--- Pair old_lines and new_lines in a change hunk by similarity so inserted bullets or reflowed
+--- paragraphs do not produce noisy cross-paired word diffs.
+--- Returns { old_wd = { [old_idx] = wd }, new_wd = { [new_idx] = wd } }
+--- @param old_lines string[]
+--- @param new_lines string[]
+--- @return table
+function M.pair_word_diffs(old_lines, new_lines)
+  local old_wd = {}
+  local new_wd = {}
+  local o_len = #(old_lines or {})
+  local n_len = #(new_lines or {})
+  if o_len == 0 or n_len == 0 then
+    return { old_wd = old_wd, new_wd = new_wd }
+  end
+
+  if o_len == 1 and n_len == 1 then
+    local wd = M.compute_word_diff(old_lines[1], new_lines[1])
+    old_wd[1] = wd
+    new_wd[1] = wd
+    return { old_wd = old_wd, new_wd = new_wd }
+  end
+
+  -- Limit quadratic pairing for huge hunks
+  if o_len > 40 or n_len > 40 then
+    local paired = math.min(o_len, n_len)
+    for i = 1, paired do
+      if line_similarity(old_lines[i], new_lines[i]) >= 0.25 then
+        local wd = M.compute_word_diff(old_lines[i], new_lines[i])
+        old_wd[i] = wd
+        new_wd[i] = wd
+      end
+    end
+    return { old_wd = old_wd, new_wd = new_wd }
+  end
+
+  -- Greedy best-match pairing preserving monotonic preference on ties
+  local used_old = {}
+  local used_new = {}
+  local candidates = {}
+  for oi = 1, o_len do
+    for ni = 1, n_len do
+      local sim = line_similarity(old_lines[oi], new_lines[ni])
+      if sim >= 0.25 then
+        table.insert(candidates, { oi = oi, ni = ni, sim = sim, dist = math.abs(oi - ni) })
+      end
+    end
+  end
+  table.sort(candidates, function(x, y)
+    if x.sim ~= y.sim then return x.sim > y.sim end
+    return x.dist < y.dist
+  end)
+
+  for _, c in ipairs(candidates) do
+    if not used_old[c.oi] and not used_new[c.ni] then
+      used_old[c.oi] = true
+      used_new[c.ni] = true
+      local wd = M.compute_word_diff(old_lines[c.oi], new_lines[c.ni])
+      old_wd[c.oi] = wd
+      new_wd[c.ni] = wd
+    end
+  end
+
+  return { old_wd = old_wd, new_wd = new_wd }
+end
+
+local git_file_cache = {} -- file_path -> { is_git = bool, dir = string, root = string, rel_path = string, tracked = bool }
+local git_head_cache = {} -- key (file_path:base_ref) -> { old_lines = table|nil, ts = number, label = string|nil }
 local diff_compute_cache = {} -- bufnr -> { tick = number, base_ref = string, ts = number, hunks = table, stats = table, sec_diffs = table, old_lines = table|nil }
 local GIT_HEAD_TTL_NS = 5 * 1e9 -- 5 seconds
+
+--- Resolve git repository info for a file path (supports tracked and untracked files)
+--- @param file_path string
+--- @param force? boolean
+--- @return table ginfo
+local function get_git_info(file_path, force)
+  if not file_path or file_path == "" then
+    return { is_git = false, dir = "", root = "", rel_path = "", tracked = false }
+  end
+  if not force and git_file_cache[file_path] then
+    return git_file_cache[file_path]
+  end
+
+  local dir = vim.fs.dirname(file_path)
+  local root = vim.fn.system(string.format("git -C %s rev-parse --show-toplevel 2>/dev/null", vim.fn.shellescape(dir))):gsub("%s+$", "")
+  local is_git = (vim.v.shell_error == 0 and root ~= "")
+  local rel_path = ""
+  local tracked = false
+
+  if is_git then
+    rel_path = vim.fn.system(string.format("git -C %s ls-files --full-name -- %s 2>/dev/null", vim.fn.shellescape(dir), vim.fn.shellescape(file_path))):gsub("%s+$", "")
+    if rel_path ~= "" then
+      tracked = true
+    else
+      -- Untracked file inside git worktree: compute repo-relative path from toplevel
+      local abs_file = vim.fn.fnamemodify(file_path, ":p")
+      local norm_root = root:gsub("/+$", "") .. "/"
+      if vim.startswith(abs_file, norm_root) then
+        rel_path = abs_file:sub(#norm_root + 1)
+      else
+        local real_file = vim.uv.fs_realpath(abs_file) or abs_file
+        local real_root = (vim.uv.fs_realpath(root) or root):gsub("/+$", "") .. "/"
+        if vim.startswith(real_file, real_root) then
+          rel_path = real_file:sub(#real_root + 1)
+        end
+      end
+    end
+  end
+
+  local ginfo = { is_git = is_git, dir = dir, root = root, rel_path = rel_path, tracked = tracked }
+  git_file_cache[file_path] = ginfo
+  return ginfo
+end
+
+--- Resolve branch merge-base ref (main / master / origin/main / origin/master)
+--- @param root string
+--- @return string|nil sha, string|nil branch_name
+local function resolve_merge_base(root)
+  for _, candidate in ipairs({ "main", "master", "origin/main", "origin/master" }) do
+    local sha = vim.fn.system(string.format("git -C %s merge-base HEAD %s 2>/dev/null", vim.fn.shellescape(root), vim.fn.shellescape(candidate))):gsub("%s+$", "")
+    if vim.v.shell_error == 0 and sha ~= "" then
+      return sha, candidate
+    end
+  end
+  return nil, nil
+end
 
 --- Invalidate caches for a buffer (useful when refreshing manually or after git operations)
 --- @param bufnr? number
@@ -336,6 +499,7 @@ function M.invalidate_cache(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     local file_path = vim.api.nvim_buf_get_name(bufnr)
     if file_path ~= "" then
+      git_file_cache[file_path] = nil
       for k, _ in pairs(git_head_cache) do
         if vim.startswith(k, file_path .. ":") then
           git_head_cache[k] = nil
@@ -345,7 +509,30 @@ function M.invalidate_cache(bufnr)
   end
 end
 
---- Fetch base lines from git (or disk fallback) for a buffer
+--- Notify TOC sidebar and preview pane to refresh after diff base / staging changes
+--- @param bufnr number
+local function notify_ui_refresh(bufnr)
+  pcall(function()
+    local toc_init = require("super-markdown.toc")
+    if toc_init.invalidate_cache then
+      toc_init.invalidate_cache(bufnr)
+    end
+  end)
+  pcall(function()
+    local sb = require("super-markdown.toc.sidebar")
+    if sb.is_open and sb.is_open() then
+      sb.refresh()
+    end
+  end)
+  pcall(function()
+    local pp = require("super-markdown.preview_pane")
+    if pp.is_open and pp.is_open() and pp.refresh_diff then
+      pp.refresh_diff(bufnr)
+    end
+  end)
+end
+
+--- Fetch base lines from git (index, HEAD, merge-base, commit ref), checkpoint, or disk fallback
 --- @param bufnr number
 --- @param base_ref? string
 --- @return string[]|nil old_lines, string source_label, table|nil ginfo
@@ -363,8 +550,8 @@ function M.get_base_lines(bufnr, base_ref)
     if cp_lines then
       return cp_lines, "checkpoint", nil
     end
-    -- Fallback to git HEAD if no checkpoint exists yet
-    base_ref = "HEAD"
+    -- Fallback to git index / HEAD if no checkpoint exists yet
+    base_ref = "index"
   end
 
   local file_path = vim.api.nvim_buf_get_name(bufnr)
@@ -373,37 +560,52 @@ function M.get_base_lines(bufnr, base_ref)
   end
 
   local now = vim.uv.hrtime()
-
-  local ginfo = git_file_cache[file_path]
-  if not ginfo then
-    local dir = vim.fs.dirname(file_path)
-    local is_git = vim.fn.system(string.format("git -C %s rev-parse --is-inside-work-tree 2>/dev/null", vim.fn.shellescape(dir))):match("true") ~= nil
-    local rel_path = ""
-    if is_git then
-      rel_path = vim.fn.system(string.format("git -C %s ls-files --full-name %s 2>/dev/null", vim.fn.shellescape(dir), vim.fn.shellescape(file_path))):gsub("%s+$", "")
-    end
-    ginfo = { is_git = is_git, dir = dir, rel_path = rel_path }
-    git_file_cache[file_path] = ginfo
-  end
+  local ginfo = get_git_info(file_path, false)
 
   if ginfo.is_git and ginfo.rel_path ~= "" then
     local head_key = file_path .. ":" .. base_ref
     local hcache = git_head_cache[head_key]
     local old_lines = nil
+    local label = "git:" .. base_ref
     if hcache and (now - hcache.ts) < GIT_HEAD_TTL_NS then
       old_lines = hcache.old_lines
+      label = hcache.label or label
     else
-      local old_content = vim.fn.system(string.format("git -C %s show %s:%s 2>/dev/null", vim.fn.shellescape(ginfo.dir), vim.fn.shellescape(base_ref), vim.fn.shellescape(ginfo.rel_path)))
+      local show_spec = nil
+      if base_ref == "index" or base_ref == ":0" then
+        show_spec = ":0:" .. ginfo.rel_path
+        label = "git:index"
+      elseif base_ref == "merge-base" then
+        local mb_sha, mb_branch = resolve_merge_base(ginfo.root)
+        if mb_sha then
+          show_spec = mb_sha .. ":" .. ginfo.rel_path
+          label = "git:merge-base(" .. (mb_branch or "main") .. ")"
+        else
+          show_spec = "HEAD:" .. ginfo.rel_path
+          label = "git:HEAD"
+        end
+      else
+        show_spec = base_ref .. ":" .. ginfo.rel_path
+        label = "git:" .. base_ref
+      end
+
+      local old_content = vim.fn.system(string.format("git -C %s show %s 2>/dev/null", vim.fn.shellescape(ginfo.root), vim.fn.shellescape(show_spec)))
       if vim.v.shell_error == 0 then
         old_lines = vim.split(old_content, "\n", { plain = true })
         if old_lines[#old_lines] == "" then
           table.remove(old_lines, #old_lines)
         end
+      else
+        -- File is untracked or did not exist in this git ref -> treat base as empty (all lines newly added)
+        old_lines = {}
+        if not ginfo.tracked and (base_ref == "index" or base_ref == ":0" or base_ref == "HEAD") then
+          label = "git:new-file"
+        end
       end
-      git_head_cache[head_key] = { old_lines = old_lines, ts = now }
+      git_head_cache[head_key] = { old_lines = old_lines, ts = now, label = label }
     end
     if old_lines then
-      return old_lines, "git:" .. base_ref, ginfo
+      return old_lines, label, ginfo
     end
   end
 
@@ -412,6 +614,29 @@ function M.get_base_lines(bufnr, base_ref)
   end
 
   return nil, "none", ginfo
+end
+
+--- Compute staged summary (Git Index vs HEAD) so HUD/statusline can display both review layers
+--- @param bufnr? number
+--- @return table|nil { added, modified, deleted, hunk_count, hunks }
+function M.get_staged_summary(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return nil end
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  if file_path == "" then return nil end
+  local ginfo = get_git_info(file_path, false)
+  if not (ginfo.is_git and ginfo.rel_path ~= "") then return nil end
+
+  local head_lines = M.get_base_lines(bufnr, "HEAD") or {}
+  local index_lines = M.get_base_lines(bufnr, "index") or {}
+  local hunks, stats = M.diff_lines(head_lines, index_lines)
+  return {
+    added = stats.added or 0,
+    modified = stats.modified or 0,
+    deleted = stats.deleted or 0,
+    hunk_count = #hunks,
+    hunks = hunks,
+  }
 end
 
 --- Extract diff against git HEAD (or base_ref) with disk fallback
@@ -457,17 +682,163 @@ function M.compute_diff(bufnr, base_ref)
   return hunks, stats
 end
 
---- Get diff stats aggregated by section heading
+--- Extract headings from a list of lines (ignoring fenced code blocks)
+--- @param lines string[]
+--- @return table[] headings ({ lnum, level, title, slug })
+local function extract_headings(lines)
+  local out = {}
+  local in_code = false
+  for i, l in ipairs(lines or {}) do
+    if l:match("^%s*```") then
+      in_code = not in_code
+    elseif not in_code then
+      local hashes, title = l:match("^(#+)%s+(.*)$")
+      if hashes and #hashes <= 6 and title then
+        local clean = vim.trim(title)
+        table.insert(out, {
+          lnum = i,
+          level = #hashes,
+          title = clean,
+          slug = checkpoint.slugify(clean),
+        })
+      end
+    end
+  end
+  return out
+end
+
+--- Detect added and deleted sections between base_ref and current buffer
 --- @param bufnr number
---- @return table<number, table> section_diffs (heading_lnum -> { added, modified, deleted })
-function M.get_section_diffs(bufnr)
+--- @param base_ref? string
+--- @return table { added_sections = {}, deleted_sections = {} }
+function M.get_section_changes(bufnr, base_ref)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return { added_sections = {}, deleted_sections = {} }
+  end
+  local old_lines = M.get_base_lines(bufnr, base_ref)
+  if not old_lines then
+    return { added_sections = {}, deleted_sections = {} }
+  end
+  local cur_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local old_h = extract_headings(old_lines)
+  local new_h = extract_headings(cur_lines)
+
+  local old_slugs, new_slugs = {}, {}
+  for _, h in ipairs(old_h) do old_slugs[h.slug] = true end
+  for _, h in ipairs(new_h) do new_slugs[h.slug] = true end
+
+  local added_sections = {}
+  for _, h in ipairs(new_h) do
+    if not old_slugs[h.slug] then
+      table.insert(added_sections, h)
+    end
+  end
+  local deleted_sections = {}
+  for _, h in ipairs(old_h) do
+    if not new_slugs[h.slug] then
+      table.insert(deleted_sections, h)
+    end
+  end
+  return { added_sections = added_sections, deleted_sections = deleted_sections }
+end
+
+--- Compute mermaid block line ranges in a buffer
+--- @param lines string[]
+--- @return table[] ranges ({ s, e })
+local function get_mermaid_ranges(lines)
+  local ranges = {}
+  local in_mmd, mmd_start = false, 0
+  for i, l in ipairs(lines or {}) do
+    if not in_mmd and l:match("^%s*```%s*mermaid") then
+      in_mmd = true
+      mmd_start = i
+    elseif in_mmd and l:match("^%s*```%s*$") then
+      in_mmd = false
+      table.insert(ranges, { s = mmd_start, e = i })
+    end
+  end
+  return ranges
+end
+
+--- Classify a diff hunk semantically for human spec review triage
+--- @param hunk table
+--- @param analysis table|nil
+--- @param mermaid_ranges table[]|nil
+--- @return table { category, icon, label, hl, is_stale }
+function M.classify_hunk(hunk, analysis, mermaid_ranges)
+  local s = hunk.start_line or 1
+  local e = hunk.end_line or s
+
+  -- 1. Check if hunk overlaps a STALE APPROVAL section
+  local is_stale = false
+  if analysis and analysis.sections then
+    for _, sec in ipairs(analysis.sections) do
+      if sec.approval_stale and s <= sec.end_lnum and e >= sec.lnum then
+        is_stale = true
+        break
+      end
+    end
+  end
+  if is_stale then
+    return { category = "STALE", icon = "󰀦", label = "STALE APPROVAL", hl = "SuperMarkdownReviewRejected", is_stale = true }
+  end
+
+  -- 2. Check if hunk overlaps a Mermaid diagram block
+  for _, mr in ipairs(mermaid_ranges or {}) do
+    if s <= mr.e and e >= mr.s then
+      return { category = "DIAGRAM", icon = "󰡷", label = "DIAGRAM", hl = "SuperMarkdownSpecBadgeImpl", is_stale = false }
+    end
+  end
+
+  local combined = {}
+  for _, l in ipairs(hunk.old_lines or {}) do table.insert(combined, l) end
+  for _, l in ipairs(hunk.new_lines or {}) do table.insert(combined, l) end
+
+  local has_req, has_risk, has_table, has_task = false, false, false, false
+  for _, l in ipairs(combined) do
+    if l:match("REQ%-%d+") or l:match("AC%-%d+") or l:match("%f[%a]MUST%f[%A]") or l:match("%f[%a]SHALL%f[%A]") or l:match("%f[%a]NEVER%f[%A]") or l:match("%f[%a]REQUIRED%f[%A]") then
+      has_req = true
+    end
+    local lower = l:lower()
+    if lower:match("security") or lower:match("auth") or lower:match("token") or lower:match("secret") or lower:match("password")
+      or lower:match("drop%s+table") or lower:match("migration") or lower:match("breaking") or lower:match("vulnerabilit")
+      or lower:match("encrypt") or lower:match("rbac") or lower:match("permission") then
+      has_risk = true
+    end
+    if l:match("^%s*|.*|") then
+      has_table = true
+    end
+    if l:match("^%s*[-*+]%s+%[.%]") then
+      has_task = true
+    end
+  end
+
+  if has_req then
+    return { category = "REQ", icon = "󰅒", label = "REQ/SPEC", hl = "SuperMarkdownSpecReqId", is_stale = false }
+  elseif has_risk then
+    return { category = "RISK", icon = "󰌾", label = "RISK/SEC", hl = "SuperMarkdownRiskHigh", is_stale = false }
+  elseif has_table then
+    return { category = "TABLE", icon = "󰓫", label = "TABLE", hl = "SuperMarkdownCalloutInfo", is_stale = false }
+  elseif has_task then
+    return { category = "TASK", icon = "󰄵", label = "TASK", hl = "SuperMarkdownCheckboxProgress", is_stale = false }
+  end
+
+  return { category = "PROSE", icon = "󰏫", label = "PROSE", hl = "Comment", is_stale = false }
+end
+
+--- Get diff stats aggregated by section heading (properly handles multi-section hunks)
+--- @param bufnr number
+--- @param base_ref? string
+--- @return table<number, table> section_diffs (heading_lnum -> { added, modified, deleted, count })
+function M.get_section_diffs(bufnr, base_ref)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return {}
   end
-  local hunks, _ = M.compute_diff(bufnr)
+  local hunks, _ = M.compute_diff(bufnr, base_ref)
   local dc = diff_compute_cache[bufnr]
-  if dc and dc.sec_diffs then
+  if dc and dc.sec_diffs and (not base_ref or dc.base_ref == base_ref) then
     return dc.sec_diffs
   end
   local analysis = analyzer.analyze(bufnr)
@@ -483,25 +854,21 @@ function M.get_section_diffs(bufnr)
   end
 
   for _, h in ipairs(hunks) do
-    local target_sec = nil
+    local hs = h.start_line or 1
+    local he = h.end_line or hs
     for _, s in ipairs(sections) do
-      if h.start_line >= s.lnum and h.start_line <= s.end_lnum then
-        target_sec = s
-        break
-      end
-    end
-
-    if target_sec then
-      local sd = sec_diffs[target_sec.lnum]
-      if sd then
-        if h.type == "add" then
-          sd.added = sd.added + h.new_count
-        elseif h.type == "delete" then
-          sd.deleted = sd.deleted + h.old_count
-        else
-          sd.modified = sd.modified + math.max(h.new_count, h.old_count)
+      if hs <= s.end_lnum and he >= s.lnum then
+        local sd = sec_diffs[s.lnum]
+        if sd then
+          if h.type == "add" then
+            sd.added = sd.added + h.new_count
+          elseif h.type == "delete" then
+            sd.deleted = sd.deleted + h.old_count
+          else
+            sd.modified = sd.modified + math.max(h.new_count, h.old_count)
+          end
+          sd.count = sd.count + 1
         end
-        sd.count = sd.count + 1
       end
     end
   end
@@ -510,6 +877,167 @@ function M.get_section_diffs(bufnr)
     dc.sec_diffs = sec_diffs
   end
   return sec_diffs
+end
+
+--- Internal helper to render diff extmarks into any target buffer (source or preview pane)
+--- @param source_buf number
+--- @param target_buf number
+--- @param hunks table[]
+--- @param cfg table
+--- @param show_inline_deleted boolean
+--- @param analysis table|nil
+--- @param mermaid_ranges table[]|nil
+local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inline_deleted, analysis, mermaid_ranges)
+  pcall(vim.api.nvim_buf_clear_namespace, target_buf, NS_DIFF, 0, -1)
+  if #hunks == 0 then return end
+
+  local line_count = vim.api.nvim_buf_line_count(target_buf)
+  local max_ghost = cfg.max_ghost_lines
+
+  for _, h in ipairs(hunks) do
+    local s_line = math.min(math.max(0, h.start_line - 1), math.max(0, line_count - 1))
+    local e_line = math.min(math.max(s_line, h.end_line - 1), math.max(0, line_count - 1))
+    local sem = M.classify_hunk(h, analysis, mermaid_ranges)
+    local sem_tag = (sem.category ~= "PROSE") and string.format(" [%s %s]", sem.icon, sem.label) or ""
+
+    if h.type == "add" then
+      for l = s_line, e_line do
+        local ext_opts = {
+          sign_text = "▎+",
+          sign_hl_group = "SuperMarkdownDiffSignAdd",
+          priority = 90,
+        }
+        if cfg.line_highlights then
+          ext_opts.line_hl_group = "SuperMarkdownDiffAddLine"
+        end
+        pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, 0, ext_opts)
+      end
+      local vt = { { string.format(" 󰐕 +%d Added ", h.new_count), "SuperMarkdownDiffBadgeAdd" } }
+      if sem_tag ~= "" then
+        table.insert(vt, { sem_tag, sem.hl })
+      end
+      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
+        virt_text = vt,
+        virt_text_pos = "eol",
+        priority = 95,
+      })
+    elseif h.type == "change" then
+      -- Compute similarity-paired word-level diffs for modified lines
+      local paired = { old_wd = {}, new_wd = {} }
+      if cfg.word_diff then
+        paired = M.pair_word_diffs(h.old_lines, h.new_lines)
+      end
+
+      for l = s_line, e_line do
+        local ext_opts = {
+          sign_text = "▎~",
+          sign_hl_group = "SuperMarkdownDiffSignChange",
+          priority = 90,
+        }
+        if cfg.line_highlights then
+          ext_opts.line_hl_group = "SuperMarkdownDiffChangeLine"
+        end
+        pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, 0, ext_opts)
+
+        -- Apply word-level inline highlights on the modified line
+        local rel_idx = (l - s_line) + 1
+        local wd = paired.new_wd[rel_idx]
+        if wd and #wd.new_spans > 0 then
+          local buf_line = vim.api.nvim_buf_get_lines(target_buf, l, l + 1, false)[1] or ""
+          local blen = #buf_line
+          for _, span in ipairs(wd.new_spans) do
+            local sc = math.min(span[1], blen)
+            local ec = math.min(span[2], blen)
+            if ec > sc then
+              pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, sc, {
+                end_col = ec,
+                hl_group = "SuperMarkdownDiffChangeWord",
+                priority = 110,
+              })
+            end
+          end
+        end
+      end
+
+      -- Show ghost virtual lines with the previous (old) text right above the modified hunk
+      local virt_lines = nil
+      if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
+        virt_lines = {}
+        local shown = math.min(#h.old_lines, max_ghost)
+        for i = 1, shown do
+          local wd = paired.old_wd[i]
+          table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], wd and wd.old_spans or nil))
+        end
+        if #h.old_lines > max_ghost then
+          table.insert(virt_lines, {
+            { string.format("  … +%d more previous line(s) (press <leader>mdc or <leader>mds)", #h.old_lines - max_ghost), "Comment" },
+          })
+        end
+      end
+
+      local vt = {
+        { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), "SuperMarkdownDiffBadgeChange" },
+      }
+      if sem_tag ~= "" then
+        table.insert(vt, { sem_tag, sem.hl })
+      end
+      local header_ext = {
+        virt_text = vt,
+        virt_text_pos = "eol",
+        priority = 95,
+      }
+      if virt_lines and #virt_lines > 0 then
+        header_ext.virt_lines = virt_lines
+        header_ext.virt_lines_above = true
+      end
+      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, header_ext)
+    elseif h.type == "delete" then
+      local virt_lines = {}
+      if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
+        local shown = math.min(#h.old_lines, max_ghost)
+        for i = 1, shown do
+          table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], nil))
+        end
+        if #h.old_lines > max_ghost then
+          table.insert(virt_lines, {
+            { string.format("  … +%d more deleted line(s)", #h.old_lines - max_ghost), "Comment" },
+          })
+        end
+      else
+        table.insert(virt_lines, {
+          { string.format("  ▾ %d line(s) deleted here%s (press <leader>mdi to preview)", h.old_count, sem_tag), "SuperMarkdownDiffBadgeDelete" },
+        })
+      end
+
+      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
+        sign_text = "▎-",
+        sign_hl_group = "SuperMarkdownDiffSignDelete",
+        virt_lines = virt_lines,
+        virt_lines_above = not h.at_eof,
+        priority = 95,
+      })
+    end
+  end
+end
+
+--- Mirror active diff extmarks from source_buf into a target buffer (e.g. Live Preview Pane)
+--- @param source_buf number
+--- @param target_buf number
+function M.render_into_buf(source_buf, target_buf)
+  if not (source_buf and vim.api.nvim_buf_is_valid(source_buf) and target_buf and vim.api.nvim_buf_is_valid(target_buf)) then
+    return
+  end
+  local st = diff_states[source_buf]
+  if not (st and st.enabled) then
+    pcall(vim.api.nvim_buf_clear_namespace, target_buf, NS_DIFF, 0, -1)
+    return
+  end
+  local cfg = get_diff_opts()
+  local hunks = M.compute_diff(source_buf, st.base_ref)
+  local analysis = analyzer.analyze(source_buf)
+  local lines = vim.api.nvim_buf_get_lines(source_buf, 0, -1, false)
+  local mmd_ranges = get_mermaid_ranges(lines)
+  apply_diff_extmarks(source_buf, target_buf, hunks, cfg, st.show_inline_deleted ~= false, analysis, mmd_ranges)
 end
 
 --- Attach live auto-refresh autocmds for a buffer with diff mode active
@@ -547,8 +1075,6 @@ function M.render(bufnr, opts)
     end
   end
 
-  pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_DIFF, 0, -1)
-
   local hunks, stats = M.compute_diff(bufnr, base_ref)
   diff_states[bufnr] = {
     enabled = true,
@@ -560,130 +1086,11 @@ function M.render(bufnr, opts)
   }
   attach_live_refresh(bufnr)
 
-  if #hunks == 0 then
-    return
-  end
-
-  local line_count = vim.api.nvim_buf_line_count(bufnr)
-  local max_ghost = cfg.max_ghost_lines
-
-  for _, h in ipairs(hunks) do
-    local s_line = math.min(math.max(0, h.start_line - 1), math.max(0, line_count - 1))
-    local e_line = math.min(math.max(s_line, h.end_line - 1), math.max(0, line_count - 1))
-
-    if h.type == "add" then
-      for l = s_line, e_line do
-        local ext_opts = {
-          sign_text = "▎+",
-          sign_hl_group = "SuperMarkdownDiffSignAdd",
-          priority = 90,
-        }
-        if cfg.line_highlights then
-          ext_opts.line_hl_group = "SuperMarkdownDiffAddLine"
-        end
-        pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, l, 0, ext_opts)
-      end
-      pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, s_line, 0, {
-        virt_text = { { string.format(" 󰐕 +%d Added ", h.new_count), "SuperMarkdownDiffBadgeAdd" } },
-        virt_text_pos = "eol",
-        priority = 95,
-      })
-    elseif h.type == "change" then
-      -- Compute paired word-level diffs for modified lines
-      local paired = math.min(#(h.old_lines or {}), #(h.new_lines or {}))
-      local word_diffs = {}
-      if cfg.word_diff then
-        for i = 1, paired do
-          word_diffs[i] = M.compute_word_diff(h.old_lines[i], h.new_lines[i])
-        end
-      end
-
-      for l = s_line, e_line do
-        local ext_opts = {
-          sign_text = "▎~",
-          sign_hl_group = "SuperMarkdownDiffSignChange",
-          priority = 90,
-        }
-        if cfg.line_highlights then
-          ext_opts.line_hl_group = "SuperMarkdownDiffChangeLine"
-        end
-        pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, l, 0, ext_opts)
-
-        -- Apply word-level inline highlights on the modified line
-        local rel_idx = (l - s_line) + 1
-        local wd = word_diffs[rel_idx]
-        if wd and #wd.new_spans > 0 then
-          local buf_line = vim.api.nvim_buf_get_lines(bufnr, l, l + 1, false)[1] or ""
-          local blen = #buf_line
-          for _, span in ipairs(wd.new_spans) do
-            local sc = math.min(span[1], blen)
-            local ec = math.min(span[2], blen)
-            if ec > sc then
-              pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, l, sc, {
-                end_col = ec,
-                hl_group = "SuperMarkdownDiffChangeWord",
-                priority = 110,
-              })
-            end
-          end
-        end
-      end
-
-      -- Show ghost virtual lines with the previous (old) text right above the modified hunk
-      local virt_lines = nil
-      if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
-        virt_lines = {}
-        local shown = math.min(#h.old_lines, max_ghost)
-        for i = 1, shown do
-          local wd = word_diffs[i]
-          table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], wd and wd.old_spans or nil))
-        end
-        if #h.old_lines > max_ghost then
-          table.insert(virt_lines, {
-            { string.format("  … +%d more previous line(s) (press <leader>mdc or <leader>mds)", #h.old_lines - max_ghost), "Comment" },
-          })
-        end
-      end
-
-      local header_ext = {
-        virt_text = {
-          { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), "SuperMarkdownDiffBadgeChange" },
-        },
-        virt_text_pos = "eol",
-        priority = 95,
-      }
-      if virt_lines and #virt_lines > 0 then
-        header_ext.virt_lines = virt_lines
-        header_ext.virt_lines_above = true
-      end
-      pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, s_line, 0, header_ext)
-    elseif h.type == "delete" then
-      local virt_lines = {}
-      if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
-        local shown = math.min(#h.old_lines, max_ghost)
-        for i = 1, shown do
-          table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], nil))
-        end
-        if #h.old_lines > max_ghost then
-          table.insert(virt_lines, {
-            { string.format("  … +%d more deleted line(s)", #h.old_lines - max_ghost), "Comment" },
-          })
-        end
-      else
-        table.insert(virt_lines, {
-          { string.format("  ▾ %d line(s) deleted here (press <leader>mdi to preview)", h.old_count), "SuperMarkdownDiffBadgeDelete" },
-        })
-      end
-
-      pcall(vim.api.nvim_buf_set_extmark, bufnr, NS_DIFF, s_line, 0, {
-        sign_text = "▎-",
-        sign_hl_group = "SuperMarkdownDiffSignDelete",
-        virt_lines = virt_lines,
-        virt_lines_above = not h.at_eof,
-        priority = 95,
-      })
-    end
-  end
+  local analysis = analyzer.analyze(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local mmd_ranges = get_mermaid_ranges(lines)
+  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges)
+  notify_ui_refresh(bufnr)
 end
 
 function M.is_enabled(bufnr)
@@ -701,6 +1108,7 @@ function M.clear(bufnr)
   if diff_states[bufnr] then
     diff_states[bufnr].enabled = false
   end
+  notify_ui_refresh(bufnr)
 end
 
 --- Toggle diff indicators
@@ -752,21 +1160,23 @@ function M.jump_next(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local hunks, _ = M.compute_diff(bufnr)
   if #hunks == 0 then
-    vim.notify("SuperMarkdown: No changes detected against git HEAD", vim.log.levels.INFO)
+    vim.notify("SuperMarkdown: No changes detected against " .. M.get_base_mode(bufnr), vim.log.levels.INFO)
     return
   end
 
   local cur_line = vim.api.nvim_win_get_cursor(0)[1]
-  for _, h in ipairs(hunks) do
+  for idx, h in ipairs(hunks) do
     if h.start_line > cur_line then
       vim.api.nvim_win_set_cursor(0, { h.start_line, 0 })
       vim.cmd("normal! zvzz")
+      vim.notify(string.format("SuperMarkdown Diff: Hunk %d/%d (L%d) · <leader>mda stage/accept · <leader>mdx revert", idx, #hunks, h.start_line), vim.log.levels.INFO)
       return
     end
   end
 
   vim.api.nvim_win_set_cursor(0, { hunks[1].start_line, 0 })
   vim.cmd("normal! zvzz")
+  vim.notify(string.format("SuperMarkdown Diff: Hunk 1/%d (L%d) [wrapped]", #hunks, hunks[1].start_line), vim.log.levels.INFO)
 end
 
 --- Jump to previous changed block
@@ -775,7 +1185,7 @@ function M.jump_prev(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local hunks, _ = M.compute_diff(bufnr)
   if #hunks == 0 then
-    vim.notify("SuperMarkdown: No changes detected against git HEAD", vim.log.levels.INFO)
+    vim.notify("SuperMarkdown: No changes detected against " .. M.get_base_mode(bufnr), vim.log.levels.INFO)
     return
   end
 
@@ -785,6 +1195,7 @@ function M.jump_prev(bufnr)
     if h.start_line < cur_line then
       vim.api.nvim_win_set_cursor(0, { h.start_line, 0 })
       vim.cmd("normal! zvzz")
+      vim.notify(string.format("SuperMarkdown Diff: Hunk %d/%d (L%d) · <leader>mda stage/accept · <leader>mdx revert", i, #hunks, h.start_line), vim.log.levels.INFO)
       return
     end
   end
@@ -792,6 +1203,7 @@ function M.jump_prev(bufnr)
   local last = hunks[#hunks]
   vim.api.nvim_win_set_cursor(0, { last.start_line, 0 })
   vim.cmd("normal! zvzz")
+  vim.notify(string.format("SuperMarkdown Diff: Hunk %d/%d (L%d) [wrapped]", #hunks, #hunks, last.start_line), vim.log.levels.INFO)
 end
 
 --- Close an active rendered side-by-side diff session cleanly
@@ -847,7 +1259,7 @@ function M.open_diff_split(bufnr, base_ref)
     return nil
   end
 
-  base_ref = base_ref or get_diff_opts().base_ref
+  base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
   M.invalidate_cache(bufnr)
   local old_lines, source_label = M.get_base_lines(bufnr, base_ref)
   if not old_lines then
@@ -912,14 +1324,39 @@ function M.open_diff_split(bufnr, base_ref)
   }
   split_sessions[diff_tab] = sess
 
-  -- Convenient review & close keymaps on the read-only left pane
+  -- Convenient review, staging & close keymaps on the read-only left pane
   local review = require("super-markdown.spec.review")
   local left_opts = { buffer = base_buf, silent = true, nowait = true }
+  local function reload_left_base()
+    M.invalidate_cache(bufnr)
+    local updated_old = M.get_base_lines(bufnr, diff_states[bufnr] and diff_states[bufnr].base_ref or base_ref) or {}
+    if vim.api.nvim_buf_is_valid(base_buf) then
+      vim.bo[base_buf].modifiable = true
+      vim.bo[base_buf].readonly = false
+      vim.api.nvim_buf_set_lines(base_buf, 0, -1, false, updated_old)
+      vim.bo[base_buf].modifiable = false
+      vim.bo[base_buf].readonly = true
+      pcall(function() require("super-markdown.render").render(base_buf) end)
+      vim.cmd("diffupdate")
+    end
+  end
   vim.keymap.set("n", "q", function() M.close_diff_split(diff_tab) end, left_opts)
   vim.keymap.set("n", "a", function()
     local line = vim.api.nvim_win_get_cursor(right_win)[1]
     review.review_approve(bufnr, line)
     vim.cmd("diffupdate")
+  end, left_opts)
+  vim.keymap.set("n", "A", function()
+    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    if M.accept_hunk_at_cursor(bufnr, line, { no_advance = true }) then
+      reload_left_base()
+    end
+  end, left_opts)
+  vim.keymap.set("n", "X", function()
+    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    if M.revert_hunk_at_cursor(bufnr, line, { no_advance = true }) then
+      vim.cmd("diffupdate")
+    end
   end, left_opts)
   vim.keymap.set("n", "x", function()
     local line = vim.api.nvim_win_get_cursor(right_win)[1]
@@ -931,8 +1368,13 @@ function M.open_diff_split(bufnr, base_ref)
     review.review_question(bufnr, nil, line)
     vim.cmd("diffupdate")
   end, left_opts)
+  vim.keymap.set("n", "b", function()
+    M.pick_base_ref(bufnr, function()
+      reload_left_base()
+    end)
+  end, left_opts)
   vim.keymap.set("n", "e", function()
-    review.export_feedback_prompt(bufnr)
+    review.review_export(bufnr)
   end, left_opts)
 
   vim.notify(
@@ -942,15 +1384,31 @@ function M.open_diff_split(bufnr, base_ref)
   return sess
 end
 
---- Open Agent Change Eyeballer Dashboard (with before/after lines & 1-key blessing/feedback)
+--- Open Agent Change Eyeballer Dashboard (with semantic tags, git staging, before/after lines & 1-key review)
 --- @param bufnr? number
 --- @param base_ref? string
-function M.open_diff_dashboard(bufnr, base_ref)
+--- @param opts? table { filter_high_signal?: boolean }
+function M.open_diff_dashboard(bufnr, base_ref, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  opts = opts or {}
   base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
+  local filter_high = opts.filter_high_signal == true
   local hunks, stats = M.compute_diff(bufnr, base_ref)
   local analysis = analyzer.analyze(bufnr)
-  local sec_diffs = M.get_section_diffs(bufnr)
+  local sec_diffs = M.get_section_diffs(bufnr, base_ref)
+  local sec_changes = M.get_section_changes(bufnr, base_ref)
+  local staged = M.get_staged_summary(bufnr)
+  local cur_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local mmd_ranges = get_mermaid_ranges(cur_lines)
+
+  -- Classify all hunks and aggregate semantic impact counts
+  local sem_counts = { STALE = 0, REQ = 0, RISK = 0, DIAGRAM = 0, TABLE = 0, TASK = 0, PROSE = 0 }
+  local hunk_sems = {}
+  for idx, h in ipairs(hunks) do
+    local sem = M.classify_hunk(h, analysis, mmd_ranges)
+    hunk_sems[idx] = sem
+    sem_counts[sem.category] = (sem_counts[sem.category] or 0) + 1
+  end
 
   if dash_win and vim.api.nvim_win_is_valid(dash_win) then
     pcall(vim.api.nvim_win_close, dash_win, true)
@@ -960,73 +1418,123 @@ function M.open_diff_dashboard(bufnr, base_ref)
   vim.bo[dash_buf].bufhidden = "wipe"
   vim.bo[dash_buf].filetype = "supermarkdown_diff"
 
+  local base_display = (base_ref == "index") and "git:index (Unreviewed Queue)" or base_ref
   local lines = {
     " 󰜥 SuperMarkdown: Agent Spec Changes & Review HUD",
-    "──────────────────────────────────────────────────────────────────────────",
-    string.format(" 󰈙 Document: %s", vim.fs.basename(analysis.filename or "SPEC.md")),
-    string.format(" 󰮍 Changes vs %s: +%d Added  ·  ~%d Modified  ·  -%d Deleted", base_ref, stats.added, stats.modified, stats.deleted),
-    "──────────────────────────────────────────────────────────────────────────",
-    "",
-    " ## Sections Touched by Changes:",
+    "──────────────────────────────────────────────────────────────────────────────────────",
+    string.format(" 󰈙 Document: %s   │   Base: %s%s", vim.fs.basename(analysis.filename or "SPEC.md"), base_display, filter_high and "   [HIGH-SIGNAL ONLY]" or ""),
+    string.format(" 󰮍 Unreviewed vs %s: +%d Added  ·  ~%d Modified  ·  -%d Deleted  (%d hunks)", base_ref, stats.added, stats.modified, stats.deleted, #hunks),
   }
 
+  if staged and (staged.hunk_count > 0 or base_ref == "index") then
+    table.insert(lines, string.format(
+      " 󰄵 Staged in Git (vs HEAD): +%d Added  ·  ~%d Modified  ·  -%d Deleted  (%d staged hunk%s)",
+      staged.added, staged.modified, staged.deleted, staged.hunk_count, staged.hunk_count == 1 and "" or "s"
+    ))
+  end
+
+  local impact_parts = {}
+  if sem_counts.STALE > 0 then table.insert(impact_parts, string.format("󰀦 %d STALE APPROVAL", sem_counts.STALE)) end
+  if sem_counts.REQ > 0 then table.insert(impact_parts, string.format("󰅒 %d REQ/SPEC", sem_counts.REQ)) end
+  if sem_counts.RISK > 0 then table.insert(impact_parts, string.format("󰌾 %d RISK/SEC", sem_counts.RISK)) end
+  if sem_counts.DIAGRAM > 0 then table.insert(impact_parts, string.format("󰡷 %d DIAGRAM", sem_counts.DIAGRAM)) end
+  if sem_counts.TABLE > 0 then table.insert(impact_parts, string.format("󰓫 %d TABLE", sem_counts.TABLE)) end
+  if sem_counts.TASK > 0 then table.insert(impact_parts, string.format("󰄵 %d TASK", sem_counts.TASK)) end
+  if #sec_changes.added_sections > 0 then table.insert(impact_parts, string.format("+%d New Sec", #sec_changes.added_sections)) end
+  if #sec_changes.deleted_sections > 0 then table.insert(impact_parts, string.format("-%d Deleted Sec", #sec_changes.deleted_sections)) end
+  if #impact_parts > 0 then
+    table.insert(lines, " 󰀦 Semantic Impact: " .. table.concat(impact_parts, "  ·  "))
+  end
+
+  table.insert(lines, "──────────────────────────────────────────────────────────────────────────────────────")
+  table.insert(lines, "")
+  table.insert(lines, " ## Sections Touched by Changes:")
+
   local target_lines = {}
+  local target_hunks = {}
   local touched_count = 0
   for _, s in ipairs(analysis.sections or {}) do
     local sd = sec_diffs[s.lnum]
-    if sd and (sd.added > 0 or sd.modified > 0 or sd.deleted > 0) then
+    if (sd and (sd.added > 0 or sd.modified > 0 or sd.deleted > 0)) or s.approval_stale then
       touched_count = touched_count + 1
       local item_line = #lines + 1
       target_lines[item_line] = s.lnum
-      table.insert(lines, string.format("   ▶ %s%s  [+%d ~%d -%d] (Line %d)", string.rep("  ", s.level - 1), s.title, sd.added, sd.modified, sd.deleted, s.lnum))
+      local stale_flag = s.approval_stale and "  [󰀦 STALE APPROVAL]" or ""
+      table.insert(lines, string.format(
+        "   ▶ %s%s  [+%d ~%d -%d]%s (Line %d)",
+        string.rep("  ", math.max(0, s.level - 1)), s.title,
+        sd and sd.added or 0, sd and sd.modified or 0, sd and sd.deleted or 0, stale_flag, s.lnum
+      ))
     end
+  end
+  for _, ds in ipairs(sec_changes.deleted_sections or {}) do
+    touched_count = touched_count + 1
+    table.insert(lines, string.format("   ✖ [DELETED SECTION] %s%s (was Line %d)", string.rep("  ", math.max(0, ds.level - 1)), ds.title, ds.lnum))
   end
   if touched_count == 0 then
     table.insert(lines, string.format("   (No sections modified — spec is in sync with %s)", base_ref))
   end
 
   table.insert(lines, "")
-  table.insert(lines, " ## Detailed Change Hunks (press <CR> to jump, a/x/? to review):")
+  table.insert(lines, " ## Detailed Change Hunks (press <CR> jump, A stage/accept, X revert, a approve, b base):")
 
+  local MAX_HUD_LINES = 600
+  local truncated_hunks = 0
   if #hunks == 0 then
-    table.insert(lines, "   (Clean working tree — no unstaged or uncommitted changes)")
+    table.insert(lines, "   (Clean — no unreviewed changes against " .. base_ref .. ")")
   else
     for idx, h in ipairs(hunks) do
-      local type_icon = (h.type == "add") and "󰐕 Added" or ((h.type == "change") and "󰜥 Modified" or "󰍴 Deleted")
-      local h_header = string.format("   [%d] %s at Line %d (new:%d, old:%d)", idx, type_icon, h.start_line, h.new_count, h.old_count)
-      local item_line = #lines + 1
-      target_lines[item_line] = h.start_line
-      table.insert(lines, h_header)
+      local sem = hunk_sems[idx]
+      local is_high = (sem.category == "STALE" or sem.category == "REQ" or sem.category == "RISK" or sem.category == "DIAGRAM")
+      if (not filter_high) or is_high then
+        if #lines >= MAX_HUD_LINES then
+          truncated_hunks = truncated_hunks + 1
+        else
+          local type_icon = (h.type == "add") and "󰐕 Added" or ((h.type == "change") and "󰜥 Modified" or "󰍴 Deleted")
+          local sem_str = (sem.category ~= "PROSE") and string.format("  [%s %s]", sem.icon, sem.label) or ""
+          local h_header = string.format("   [%d] %s at Line %d (new:%d, old:%d)%s", idx, type_icon, h.start_line, h.new_count, h.old_count, sem_str)
+          local item_line = #lines + 1
+          target_lines[item_line] = h.start_line
+          target_hunks[item_line] = h
+          table.insert(lines, h_header)
 
-      -- Show removed/old lines first (-)
-      for _, ol in ipairs(h.old_lines or {}) do
-        if #lines < 220 then
-          local lnum_idx = #lines + 1
-          target_lines[lnum_idx] = h.start_line
-          table.insert(lines, "       - " .. ol:sub(1, 76))
+          -- Show removed/old lines first (-)
+          for _, ol in ipairs(h.old_lines or {}) do
+            if #lines < MAX_HUD_LINES then
+              local lnum_idx = #lines + 1
+              target_lines[lnum_idx] = h.start_line
+              target_hunks[lnum_idx] = h
+              table.insert(lines, "       - " .. ol:sub(1, 108))
+            end
+          end
+          -- Show added/new lines (+)
+          for _, nl in ipairs(h.new_lines or {}) do
+            if #lines < MAX_HUD_LINES then
+              local lnum_idx = #lines + 1
+              target_lines[lnum_idx] = h.start_line
+              target_hunks[lnum_idx] = h
+              table.insert(lines, "       + " .. nl:sub(1, 108))
+            end
+          end
         end
       end
-      -- Show added/new lines (+)
-      for _, nl in ipairs(h.new_lines or {}) do
-        if #lines < 220 then
-          local lnum_idx = #lines + 1
-          target_lines[lnum_idx] = h.start_line
-          table.insert(lines, "       + " .. nl:sub(1, 76))
-        end
-      end
+    end
+    if truncated_hunks > 0 then
+      table.insert(lines, string.format("   … +%d more hunk(s) not shown (press [f] for high-signal only or [s] for Side-by-Side)", truncated_hunks))
     end
   end
 
   table.insert(lines, "")
-  table.insert(lines, "──────────────────────────────────────────────────────────────────────────")
-  table.insert(lines, " [<CR>]: Jump · [a]: Approve · [x]: Reject · [?]: @agent · [s]: Side-by-Side · [e]: Export · [r]: Refresh · [q]: Close")
+  table.insert(lines, "──────────────────────────────────────────────────────────────────────────────────────")
+  table.insert(lines, " [<CR>]: Jump · [A]: Stage/Accept · [X]: Revert · [u]: Unstage · [a]: Approve · [x]: Reject · [?]: @agent")
+  table.insert(lines, " [b]: Base Picker · [f]: High-Signal Filter · [s]: Side-by-Side · [e]: Export · [r]: Refresh · [q]: Close")
 
   vim.bo[dash_buf].modifiable = true
   vim.api.nvim_buf_set_lines(dash_buf, 0, -1, false, lines)
   vim.bo[dash_buf].modifiable = false
 
-  local width = math.min(122, math.floor(vim.o.columns * 0.90))
-  local height = math.min(#lines + 2, math.floor(vim.o.lines * 0.85))
+  local width = math.min(124, math.floor(vim.o.columns * 0.92))
+  local height = math.min(#lines + 2, math.floor(vim.o.lines * 0.86))
   local row = math.floor((vim.o.lines - height) / 2)
   local col = math.floor((vim.o.columns - width) / 2)
 
@@ -1065,43 +1573,64 @@ function M.open_diff_dashboard(bufnr, base_ref)
   add_hl(1, 0, -1, "SuperMarkdownDivider")
 
   add_hl(2, 0, 14, "SuperMarkdownReviewLabel")
-  add_hl(2, 14, -1, "SuperMarkdownReviewSectionTitle")
-
-  add_hl(3, 0, 20, "SuperMarkdownReviewLabel")
-  hl_pattern(3, "%+%d+%s+Added", "SuperMarkdownReviewDiffAdd")
-  hl_pattern(3, "~%d+%s+Modified", "SuperMarkdownReviewDiffMod")
-  hl_pattern(3, "%-%d+%s+Deleted", "SuperMarkdownReviewDiffDel")
-  hl_pattern(3, "·", "SuperMarkdownDivider")
-
-  add_hl(4, 0, -1, "SuperMarkdownDivider")
+  hl_pattern(2, "%[HIGH%-SIGNAL ONLY%]", "SuperMarkdownReviewRejected")
+  hl_pattern(2, "│", "SuperMarkdownDivider")
 
   for i, line in ipairs(lines) do
     local l_idx = i - 1
-    if line:find("^%s*## Sections Touched") then
+    if line:find("^ 󰮍") or line:find("^ 󰄵 Staged") then
+      hl_pattern(l_idx, "%+%d+%s+Added", "SuperMarkdownReviewDiffAdd")
+      hl_pattern(l_idx, "~%d+%s+Modified", "SuperMarkdownReviewDiffMod")
+      hl_pattern(l_idx, "%-%d+%s+Deleted", "SuperMarkdownReviewDiffDel")
+      hl_pattern(l_idx, "·", "SuperMarkdownDivider")
+    elseif line:find("^ 󰀦 Semantic Impact:") then
+      hl_pattern(l_idx, "󰀦%s+%d+%s+STALE APPROVAL", "SuperMarkdownReviewRejected")
+      hl_pattern(l_idx, "󰅒%s+%d+%s+REQ/SPEC", "SuperMarkdownSpecReqId")
+      hl_pattern(l_idx, "󰌾%s+%d+%s+RISK/SEC", "SuperMarkdownRiskHigh")
+      hl_pattern(l_idx, "󰡷%s+%d+%s+DIAGRAM", "SuperMarkdownSpecBadgeImpl")
+      hl_pattern(l_idx, "%+%d+%s+New Sec", "SuperMarkdownReviewDiffAdd")
+      hl_pattern(l_idx, "%-%d+%s+Deleted Sec", "SuperMarkdownReviewDiffDel")
+      hl_pattern(l_idx, "·", "SuperMarkdownDivider")
+    elseif line:find("^───") then
+      add_hl(l_idx, 0, -1, "SuperMarkdownDivider")
+    elseif line:find("^%s*## Sections Touched") or line:find("^%s*## Detailed Change Hunks") then
       add_hl(l_idx, 0, -1, "SuperMarkdownH2")
-    elseif line:find("^%s*## Detailed Change Hunks") then
-      add_hl(l_idx, 0, -1, "SuperMarkdownH2")
+    elseif line:find("^%s*✖ %[DELETED SECTION%]") then
+      add_hl(l_idx, 0, -1, "SuperMarkdownReviewDiffDel")
     elseif line:find("^%s*▶") then
       hl_pattern(l_idx, "▶", "SuperMarkdownReviewKeyNav")
       hl_pattern(l_idx, "%+%d+", "SuperMarkdownReviewDiffAdd")
       hl_pattern(l_idx, "~%d+", "SuperMarkdownReviewDiffMod")
       hl_pattern(l_idx, "%-%d+", "SuperMarkdownReviewDiffDel")
+      hl_pattern(l_idx, "%[󰀦 STALE APPROVAL%]", "SuperMarkdownReviewRejected")
       hl_pattern(l_idx, "%(Line %d+%)", "Comment")
     elseif line:find("^%s*%[%d+%]%s+󰐕%s+Added") then
       hl_pattern(l_idx, "%[%d+%]", "SuperMarkdownReviewKeyNav")
       hl_pattern(l_idx, "󰐕%s+Added", "SuperMarkdownReviewDiffAdd")
       hl_pattern(l_idx, "at Line %d+", "SuperMarkdownInlineCode")
       hl_pattern(l_idx, "%(new:%d+, old:%d+%)", "Comment")
+      hl_pattern(l_idx, "%[󰀦 STALE APPROVAL%]", "SuperMarkdownReviewRejected")
+      hl_pattern(l_idx, "%[󰅒 REQ/SPEC%]", "SuperMarkdownSpecReqId")
+      hl_pattern(l_idx, "%[󰌾 RISK/SEC%]", "SuperMarkdownRiskHigh")
+      hl_pattern(l_idx, "%[󰡷 DIAGRAM%]", "SuperMarkdownSpecBadgeImpl")
     elseif line:find("^%s*%[%d+%]%s+󰜥%s+Modified") then
       hl_pattern(l_idx, "%[%d+%]", "SuperMarkdownReviewKeyNav")
       hl_pattern(l_idx, "󰜥%s+Modified", "SuperMarkdownReviewDiffMod")
       hl_pattern(l_idx, "at Line %d+", "SuperMarkdownInlineCode")
       hl_pattern(l_idx, "%(new:%d+, old:%d+%)", "Comment")
+      hl_pattern(l_idx, "%[󰀦 STALE APPROVAL%]", "SuperMarkdownReviewRejected")
+      hl_pattern(l_idx, "%[󰅒 REQ/SPEC%]", "SuperMarkdownSpecReqId")
+      hl_pattern(l_idx, "%[󰌾 RISK/SEC%]", "SuperMarkdownRiskHigh")
+      hl_pattern(l_idx, "%[󰡷 DIAGRAM%]", "SuperMarkdownSpecBadgeImpl")
     elseif line:find("^%s*%[%d+%]%s+󰍴%s+Deleted") then
       hl_pattern(l_idx, "%[%d+%]", "SuperMarkdownReviewKeyNav")
       hl_pattern(l_idx, "󰍴%s+Deleted", "SuperMarkdownReviewDiffDel")
       hl_pattern(l_idx, "at Line %d+", "SuperMarkdownInlineCode")
       hl_pattern(l_idx, "%(new:%d+, old:%d+%)", "Comment")
+      hl_pattern(l_idx, "%[󰀦 STALE APPROVAL%]", "SuperMarkdownReviewRejected")
+      hl_pattern(l_idx, "%[󰅒 REQ/SPEC%]", "SuperMarkdownSpecReqId")
+      hl_pattern(l_idx, "%[󰌾 RISK/SEC%]", "SuperMarkdownRiskHigh")
+      hl_pattern(l_idx, "%[󰡷 DIAGRAM%]", "SuperMarkdownSpecBadgeImpl")
     elseif line:find("^%s*%+%s") then
       add_hl(l_idx, 0, -1, "SuperMarkdownDiffAddLine")
       hl_pattern(l_idx, "%+", "SuperMarkdownReviewDiffAdd")
@@ -1111,17 +1640,23 @@ function M.open_diff_dashboard(bufnr, base_ref)
     end
   end
 
-  -- Bottom divider and footer
-  add_hl(#lines - 2, 0, -1, "SuperMarkdownDivider")
-  hl_pattern(#lines - 1, "%[<CR>%]", "SuperMarkdownReviewKeyNav")
-  hl_pattern(#lines - 1, "%[a%]", "SuperMarkdownReviewKeyApprove")
-  hl_pattern(#lines - 1, "%[x%]", "SuperMarkdownReviewKeyReject")
-  hl_pattern(#lines - 1, "%[%?%]", "SuperMarkdownReviewKeyQuestion")
-  hl_pattern(#lines - 1, "%[s%]", "SuperMarkdownReviewKeyNav")
-  hl_pattern(#lines - 1, "%[e%]", "SuperMarkdownReviewKeyExport")
-  hl_pattern(#lines - 1, "%[r%]", "SuperMarkdownReviewKeyNav")
-  hl_pattern(#lines - 1, "%[q%]", "Comment")
-  hl_pattern(#lines - 1, "·", "SuperMarkdownDivider")
+  -- Bottom footer rows
+  for _, fl in ipairs({ #lines - 2, #lines - 1 }) do
+    hl_pattern(fl, "%[<CR>%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[A%]", "SuperMarkdownReviewKeyApprove")
+    hl_pattern(fl, "%[X%]", "SuperMarkdownReviewKeyReject")
+    hl_pattern(fl, "%[u%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[a%]", "SuperMarkdownReviewKeyApprove")
+    hl_pattern(fl, "%[x%]", "SuperMarkdownReviewKeyReject")
+    hl_pattern(fl, "%[%?%]", "SuperMarkdownReviewKeyQuestion")
+    hl_pattern(fl, "%[b%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[f%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[s%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[e%]", "SuperMarkdownReviewKeyExport")
+    hl_pattern(fl, "%[r%]", "SuperMarkdownReviewKeyNav")
+    hl_pattern(fl, "%[q%]", "Comment")
+    hl_pattern(fl, "·", "SuperMarkdownDivider")
+  end
 
   local function close_dash()
     if dash_win and vim.api.nvim_win_is_valid(dash_win) then
@@ -1136,14 +1671,23 @@ function M.open_diff_dashboard(bufnr, base_ref)
   end
 
   local review = require("super-markdown.spec.review")
-  local opts = { buffer = dash_buf, silent = true, nowait = true }
+  local km_opts = { buffer = dash_buf, silent = true, nowait = true }
 
-  vim.keymap.set("n", "q", close_dash, opts)
-  vim.keymap.set("n", "<Esc>", close_dash, opts)
+  vim.keymap.set("n", "q", close_dash, km_opts)
+  vim.keymap.set("n", "<Esc>", close_dash, km_opts)
   vim.keymap.set("n", "r", function()
     M.invalidate_cache(bufnr)
-    M.open_diff_dashboard(bufnr, base_ref)
-  end, opts)
+    M.open_diff_dashboard(bufnr, base_ref, opts)
+  end, km_opts)
+  vim.keymap.set("n", "f", function()
+    M.open_diff_dashboard(bufnr, base_ref, { filter_high_signal = not filter_high })
+  end, km_opts)
+  vim.keymap.set("n", "b", function()
+    close_dash()
+    M.pick_base_ref(bufnr, function(chosen_ref)
+      M.open_diff_dashboard(bufnr, chosen_ref, opts)
+    end)
+  end, km_opts)
   vim.keymap.set("n", "<CR>", function()
     local target_lnum = get_target_lnum()
     if target_lnum then
@@ -1151,37 +1695,56 @@ function M.open_diff_dashboard(bufnr, base_ref)
       vim.api.nvim_win_set_cursor(0, { target_lnum, 0 })
       vim.cmd("normal! zvzz")
     end
-  end, opts)
+  end, km_opts)
+  vim.keymap.set("n", "A", function()
+    local target_lnum = get_target_lnum()
+    if target_lnum then
+      M.accept_hunk_at_cursor(bufnr, target_lnum, { no_advance = true })
+      M.open_diff_dashboard(bufnr, M.get_base_mode(bufnr), opts)
+    end
+  end, km_opts)
+  vim.keymap.set("n", "X", function()
+    local target_lnum = get_target_lnum()
+    if target_lnum then
+      M.revert_hunk_at_cursor(bufnr, target_lnum, { no_advance = true })
+      M.open_diff_dashboard(bufnr, M.get_base_mode(bufnr), opts)
+    end
+  end, km_opts)
+  vim.keymap.set("n", "u", function()
+    local target_lnum = get_target_lnum()
+    M.unstage_hunk_at_cursor(bufnr, target_lnum)
+    M.open_diff_dashboard(bufnr, M.get_base_mode(bufnr), opts)
+  end, km_opts)
   vim.keymap.set("n", "a", function()
     local target_lnum = get_target_lnum()
     if target_lnum then
       review.review_approve(bufnr, target_lnum)
       M.invalidate_cache(bufnr)
-      M.open_diff_dashboard(bufnr, base_ref)
+      M.open_diff_dashboard(bufnr, base_ref, opts)
     end
-  end, opts)
+  end, km_opts)
   vim.keymap.set("n", "x", function()
     local target_lnum = get_target_lnum()
     if target_lnum then
       close_dash()
       review.review_reject(bufnr, nil, target_lnum)
     end
-  end, opts)
+  end, km_opts)
   vim.keymap.set("n", "?", function()
     local target_lnum = get_target_lnum()
     if target_lnum then
       close_dash()
       review.review_question(bufnr, nil, target_lnum)
     end
-  end, opts)
+  end, km_opts)
   vim.keymap.set("n", "s", function()
     close_dash()
     M.open_diff_split(bufnr, base_ref)
-  end, opts)
+  end, km_opts)
   vim.keymap.set("n", "e", function()
     close_dash()
-    review.export_feedback_prompt(bufnr)
-  end, opts)
+    review.review_export(bufnr)
+  end, km_opts)
 end
 
 --- Return active diff base mode ("checkpoint" or git ref like "HEAD")

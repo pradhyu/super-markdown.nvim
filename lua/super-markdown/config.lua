@@ -266,7 +266,10 @@ M.defaults = {
 
   -- Git Diff Visualization (human-friendly AI change review)
   diff = {
-    base_ref = "HEAD",           -- default git ref to diff against (e.g. "HEAD", "main", "HEAD~1")
+    base_ref = "index",          -- default diff base: "index" (Git staged index :0 = unreviewed queue), "HEAD", "merge-base", "checkpoint", or any git ref
+    stage_on_accept = true,      -- when accepting a hunk in a git repo, stage it into git index (git apply --cached)
+    auto_advance_on_triage = true, -- jump to next unreviewed hunk after accepting/reverting
+    auto_checkpoint_on_dispatch = true, -- save review checkpoint automatically before sending directives to AI harness
     line_highlights = true,      -- subtle colorscheme-blended green/amber/red line backgrounds
     word_diff = true,            -- highlight exact changed words inside modified prose lines
     show_inline_deleted = true,  -- show previous/deleted lines inline as tinted ghost virtual lines
@@ -368,9 +371,14 @@ M.defaults = {
     diff_inline = "<leader>mdi",
     diff_checkpoint = "<leader>mdk",
     diff_base_toggle = "<leader>mdb",
+    diff_base_picker = "<leader>mdB",
     diff_changed_only = "<leader>mD",
     hunk_accept = "<leader>mda",
+    hunk_unstage = "<leader>mdu",
     hunk_revert = "<leader>mdx",
+    section_accept = "<leader>mdA",
+    section_revert = "<leader>mdX",
+    stale_approval_diff = "<leader>mdS",
     harness_ask = "<leader>mgi",
     harness_send_directives = "<leader>mgd",
     next_change = "]c",
