@@ -50,10 +50,11 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
    - **Smart Link Follow & Paste**: `gx` opens external URLs in browser or local markdown links in Neovim; pasting URLs over selected text automatically creates `[selection](url)`.
 
 5. **Human-in-the-Loop AI Harness Review Loop**:
-   - **Delta-First Review**: Set local review checkpoints (`<leader>mdk`) and fold all unchanged sections (`<leader>mD`) so you only review what the AI harness just modified.
-   - **Zero Copy-Paste Targeted Edits**: Visually select any paragraph or diff hunk and press `<leader>mgi` to send an exact `file:Lstart-Lend` directive straight to your AI harness.
+   - **Delta-First Review & Git Index Staging Queue**: Default diff base against Git Index (`:0`) treats staged changes as "already reviewed" and unstaged deltas as your unreviewed queue. Accept/stage individual hunks (`<leader>mda`) or entire sections (`<leader>mdA`), unstage (`<leader>mdu`), revert (`<leader>mdx` / `<leader>mdX`), set local review checkpoints (`<leader>mdk`), fold unchanged sections (`<leader>mD`), or focus **only** changes against `HEAD` or any git branch (`<leader>mdF`).
+   - **Zero Copy-Paste Targeted Edits**: Visually select any paragraph or diff hunk and press `<leader>mgi` to auto-checkpoint and send an exact `file:Lstart-Lend` directive straight to your AI harness.
+   - **Multi-Surface Diff Mirroring**: Rich histogram + word-level diffs mirror seamlessly into the Live Preview Pane (Reader Mode) and Live Browser Preview (with branch selector and Changes-Only toggle).
 
-5. **AI Agent Spec Eyeballing & Human Review Engine**:
+6. **AI Agent Spec Eyeballing & Human Review Engine**:
    - As Markdown becomes the new code for specification-driven agent workflows, humans must quickly verify, review, and eyeball agent-generated files.
    - **Interactive Spec Eyeballer & Scorecard HUD** (`:SuperMarkdown eyeball` / `<leader>mE`): Bird's-eye metrics, read/skim times, readiness scorecard, and interactive section review table (`<CR>`, `a`, `r`, `q`, `s`, `e`).
    - **Executive Skim / X-Ray Mode** (`:SuperMarkdown skim` / `<leader>msm`): Dims paragraph prose, letting structural headings, tables, BDD scenarios, callouts, and diagrams pop for 10x-speed reviews.
@@ -71,40 +72,75 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
 super-markdown.nvim/
 ├── lua/
 │   └── super-markdown/
-│       ├── init.lua             # Plugin entrypoint, setup, commands, lifecycle
+│       ├── init.lua             # Plugin entrypoint, setup, prefix-safe buffer keymaps, reload
 │       ├── config.lua           # Options, highlight groups, default keymaps
+│       ├── highlights.lua       # Colorscheme-blended editorial, diff, and spec highlight groups
+│       ├── folds.lua            # Cross-view AST/heading folding (Normal & Visual range)
+│       ├── preview_pane.lua     # Live read-only side preview pane, Reader Mode & diff mirroring
+│       ├── web_preview.lua      # Live browser preview (Mermaid.js, branch diff & Changes-Only)
+│       ├── sticky.lua           # Window-bounded sticky stacked / compact last-header float
+│       ├── focus.lua            # Active block / TOC / section / changes-only spotlight dimmer
+│       ├── skim.lua             # Executive Skim / X-Ray prose dimmer
+│       ├── zen.lua              # Reading Focus split zoom & restore
+│       ├── statusline.lua       # Zero-overhead spec & diff queue statusline telemetry
+│       ├── help.lua             # Context-aware floating shortcut reference popup
 │       ├── render/              # In-buffer rendering engine (extmarks & conceal)
 │       │   ├── init.lua         # Buffer lifecycle, event debouncing, toggle state
-│       │   ├── headings.lua     # Heading icons, backgrounds, conceal markers
+│       │   ├── headings.lua     # Editorial typographic heading hierarchy & spec badges
 │       │   ├── checkboxes.lua   # Checkbox icons, colors, interactive toggler
 │       │   ├── callouts.lua     # Admonitions / callout bars and icons
 │       │   ├── tables.lua       # Box-drawing table rendering
 │       │   ├── codeblocks.lua   # Code block headers, language badges, borders
 │       │   ├── divider.lua      # Horizontal rule dividers
-│       │   └── links.lua        # Concealed links and icon badges
+│       │   ├── links.lua        # Concealed links and icon badges
+│       │   ├── breadcrumb.lua   # Active heading breadcrumb HUD
+│       │   ├── spec_tags.lua    # Spec requirement / AC badges
+│       │   ├── bdd.lua          # Given / When / Then scenario badges
+│       │   ├── fluff.lua        # AI boilerplate & ambiguity radar
+│       │   └── risks.lua        # Critical hazard & destructive op radar
 │       ├── mermaid/             # Mermaid diagram compilation & preview engine
-│       │   ├── init.lua         # Block scanner, cursor detection, cache manager
+│       │   ├── init.lua         # Block scanner, snacks.image suppression, inline rendering
 │       │   ├── compiler.lua     # Async compilation (CLI / HTTP API / disk cache)
-│       │   ├── terminal.lua     # Kitty graphics protocol escape sequence generator
-│       │   ├── preview.lua      # Floating preview window (icat / image / ASCII)
-│       │   └── ascii.lua        # Fallback ASCII flowchart renderer
+│       │   ├── mmdc.lua         # Local mmdc CLI + SVG-to-PNG rasterization zoom pipeline
+│       │   ├── graphics.lua     # Kitty / Ghostty / WezTerm terminal graphics protocol
+│       │   ├── termaid.lua      # Termaid styled-json 2D terminal diagram integration
+│       │   ├── preview.lua      # Floating preview window (zoom/pan, Before↔After diff)
+│       │   └── ascii.lua        # Pure-Lua fallback ASCII renderer
 │       ├── toc/                 # Table of Contents engine
-│       │   ├── init.lua         # Heading scanner & hierarchical tree builder
+│       │   ├── init.lua         # Heading scanner, diff/approval badges & hierarchy builder
 │       │   ├── telescope.lua    # Telescope extension & picker
 │       │   ├── snacks.lua       # Snacks.picker integration
-│       │   ├── sidebar.lua      # Floating / split outline sidebar
+│       │   ├── sidebar.lua      # Docked auto-switching outline sidebar
 │       │   └── picker.lua       # Universal picker dispatcher
+│       ├── spec/                # AI Spec Review, Diff & Verification Suite
+│       │   ├── diff.lua         # Histogram + word diff, git index staging, branch focus, HUD
+│       │   ├── checkpoint.lua   # Per-file review checkpoints & approval-drift hashes
+│       │   ├── review_session.lua # Interactive Spec Review Cockpit HUD
+│       │   ├── review.lua       # Human approve/reject/question/comment directives
+│       │   ├── analyzer.lua     # Document metrics, section rollups & linter
+│       │   ├── eyeball.lua      # Spec Eyeballer & Readiness Scorecard HUD
+│       │   ├── invariants.lua   # Domain entity & contract invariant validator
+│       │   ├── traceability.lua # Requirement-to-code/test traceability matrix
+│       │   └── navigation.lua   # Semantic ]c / ]r / ]q / ]b / ]t / ]w / ]a / ]s / ]k jumps
+│       ├── llm/                 # AI Harness & Context Bundler
+│       │   ├── init.lua         # Context bundler & implementation/test/review prompts
+│       │   └── harness.lua      # Direct AI harness dispatch + auto-checkpointing
 │       └── tools/               # Editing utilities
 │           ├── checkbox.lua     # Checkbox toggle logic
 │           ├── list.lua         # Smart list auto-continuation
 │           ├── table.lua        # Table formatter and cell jumper
-│           └── link.lua         # Link follower & markdown URL paste helper
+│           ├── link.lua         # Link follower & code reference preview
+│           ├── runner.lua       # Executable code block runner
+│           └── cmd_format.lua   # Multiline Bash/PowerShell command split & join
 ├── plugin/
-│   └── super-markdown.lua       # Global commands & FileType autocommands
+│   └── super-markdown.lua       # Global :SuperMarkdown commands & tab completions
 ├── tests/
-│   ├── render_spec.lua          # Extmark & parser unit tests
-│   ├── mermaid_spec.lua         # Diagram extraction & compiler tests
-│   └── toc_spec.lua             # Heading extraction & hierarchy tests
+│   ├── run_all.lua              # Core plugin & UI regression suite
+│   ├── test_diff_suite.lua      # Rich diff, git staging, branch focus & sticky suite
+│   ├── test_ai_review_loop.lua  # Checkpoints, approval drift & harness dispatch suite
+│   ├── test_spec_review_suite.lua # Cockpit, invariants & traceability suite
+│   ├── test_web_preview.lua     # Live browser preview & diff API tests
+│   └── test_mermaid_parity.lua  # Mermaid renderer parity tests
 ├── examples/
 │   └── showcase.md              # Demonstration markdown document
 ├── README.md                    # User documentation & installation guide
@@ -122,13 +158,14 @@ super-markdown.nvim/
 - **Event Debouncing**:
   Rendering triggers on `BufEnter`, `BufWinEnter`, `InsertLeave`, and debounced `TextChanged` (default 80ms).
   While in Insert mode on the active line, conceal is suspended on that line (`concealcursor = ""` or cursorline unhide) so editing remains completely natural and predictable.
-- **Headings**:
-  - H1: `󰲡 ` + bold title + full/padded background highlight (`SuperMarkdownH1`)
-  - H2: `󰲣 ` + bold title + background highlight (`SuperMarkdownH2`)
-  - H3: `󰲥 ` + colored title (`SuperMarkdownH3`)
-  - H4: `󰲧 ` + colored title (`SuperMarkdownH4`)
-  - H5: `󰲩 ` + colored title (`SuperMarkdownH5`)
-  - H6: `󰲫 ` + colored title (`SuperMarkdownH6`)
+- **Headings (`render.headings.style = "editorial"` | `"minimal"`)**:
+  - Editorial typographic hierarchy (default) differentiates heading levels visually via structural rules and typographic weight:
+  - H1: `┃ ` + `󰲡 ` + bold framed banner (`┏━━━┓` / `┗━━━┛`) + full tinted background (`SuperMarkdownH1`)
+  - H2: `▌ ` + `󰲣 ` + bold title + double-rule underline (`═══`) + tinted background (`SuperMarkdownH2`)
+  - H3: `▎ ` + `󰲥 ` + colored title + accented underline (`───`) + subtle tint (`SuperMarkdownH3`)
+  - H4: `󰲧 ` + bold-italic colored title (`SuperMarkdownH4`)
+  - H5: `󰲩 ` + italic colored title (`SuperMarkdownH5`)
+  - H6: `󰲫 ` + subtle colored title (`SuperMarkdownH6`)
 - **Checkboxes**:
   - `[ ]` -> `󰄱 ` (`SuperMarkdownCheckboxUnchecked`)
   - `[x]` / `[X]` -> `󰄵 ` (`SuperMarkdownCheckboxChecked`)
@@ -220,6 +257,7 @@ super-markdown.nvim/
   - `zR`: Expand all sections across all three views.
   - `zm`: Fold more (decrease fold level across all views).
   - `zr`: Fold less (increase fold level across all views).
+  - **Visual-Mode Range Folding**: Visually select across multiple sections and press `za` / `<leader>mza` (toggle), `zc` / `-` (collapse), `zo` / `+` (expand), or `<Space>` (in preview/sidebar) to fold or unfold every heading inside the selected range across all three views.
   - `<CR>` in preview pane: Context-aware toggle on headings, jump-to-source on body text.
 
 ### 3.6 Sticky Stacked Headers, TOC Scroll-to-Top & Dynamic Document Focus (`sticky.lua` & `sidebar.lua`)
@@ -227,34 +265,47 @@ super-markdown.nvim/
   The docked TOC sidebar automatically stays open and reloads itself to display the table of contents of whichever markdown document enters focus (`BufEnter` / `WinEnter`), resolving splits and preview panes to their respective markdown source. Collapsed heading state is isolated per buffer so collapsing in file A never bleeds into file B.
 - **Scroll-to-Top Option**:
   When navigating in TOC sidebar, target heading snaps directly to window row 0 (`zt`) rather than centering (`zz`), allowing users to read down from the start of the section. Toggleable on the fly with `z` or `Z`.
-- **Sticky Stacked Headers**:
-  As the user scrolls past parent headings in editor or preview pane, ancestor headings that have scrolled past `topline` remain pinned at the top of the viewing screen in a stacked context float. Shows active section hierarchy at a glance. Interactive click / `<CR>` jumps to any stacked parent. Toggleable with `<leader>mH` / `:SuperMarkdown sticky`.
+- **Sticky Stacked Headers (`sticky.lua`)**:
+  - As the user scrolls past parent headings in the editor or live preview pane, ancestor headings remain pinned at the top of the window in a context float, always preserving the last/deepest active header (marked with `▸ `).
+  - **Display Modes**: `"stack"` (ancestor chain up to `max_depth`, default) or `"last"` (compact 1-line active header), toggleable via `<leader>mH` or `:SuperMarkdown sticky [last|stack|on|off]`, `:SuperMarkdown sticky_last`, `:SuperMarkdown sticky_stack`.
+  - **Strict Buffer-Window Bounds & Lifecycle Safety**:
+    - Opens floats with `noautocmd = true` plus a re-entrancy guard and orphan-float sweep so duplicate untracked floats can never leak across splits.
+    - Tracks `WinResized`, `WinScrolled` (all scrolled windows), `BufEnter`, `FileType`, `TabEnter`, `Zen` toggle, and `preview_pane.refresh()`, immediately closing floats when a window switches to a non-markdown buffer or rejecting floating target windows.
+    - Disables `wrap` and truncates UTF-8/Nerd Font heading lines to fit within target `win_w` with `…`, and clamps stacked height + bottom border (`{ "", "", "", "", "", "─", "", "" }`) strictly within `win_h` (always leaving at least 1 buffer row visible, or closing when `win_h < 2`).
+  - Interactive click / `<CR>` jumps directly to any stacked parent heading.
 - **Deep 6-Level Hierarchy (`examples/showcase.md`)**:
   Full H1 through H6 hierarchy supports progressive collapsing and expanding via `zm` (fold more) and `zr` (fold less).
 
-### 3.7 Human-in-the-Loop AI Harness Review Loop (Delta Review & Direct Dispatch)
-> **Core Goal**: Enable a human reviewer to rapidly read, understand, and review Markdown specs maintained by an AI harness, request targeted edits on specific sections/selections without leaving Neovim, and re-review **only** what the AI changed without boiling the ocean.
+### 3.7 Human-in-the-Loop AI Harness Review Loop (Delta Review, Git Staging & Direct Dispatch)
+> **Core Goal**: Enable a human reviewer to rapidly read, understand, and review Markdown specs maintained by an AI harness, triage changes hunk-by-hunk or section-by-section, request targeted edits without leaving Neovim, and re-review **only** what changed without boiling the ocean.
 
-- **Incremental Review Checkpoints (Beyond `git HEAD`)**:
-  - AI harnesses often modify a spec across multiple rounds before a git commit occurs.
-  - Provide a **"Mark Reviewed / Set Checkpoint"** action that persists a local per-file snapshot in Neovim cache so `spec/diff.lua` can switch diff base between `git HEAD` and **`Since Last Review`**.
-  - On subsequent AI edit rounds, only lines/sections mutated since the last human checkpoint are highlighted and stepped through.
-- **Changed-Only View (Auto-Fold Unchanged Sections)**:
-  - Provide a single toggle across the Editor, Live Preview Pane, TOC Sidebar, and Review Cockpit that automatically collapses every unchanged section and keeps only sections with unreviewed deltas expanded.
-  - Navigation (`]c` / `[c`) and Review Cockpit stepping filter to unreviewed/changed sections when enabled.
-- **Approval Drift Detection (Stale Approval Radar)**:
-  - Record a short content hash per approved section.
-  - If the AI harness silently modifies an already-`APPROVED` section, automatically transition its badge and TOC indicator to **`STALE APPROVAL (edited after approval)`** so regressions cannot slip past review.
+- **Git Index Staging Queue & Multi-Base Diff Engine (`spec/diff.lua`)**:
+  - **Default Base = Git Index (`diff.base_ref = "index"`)**: Compares working tree against staged Git index (`:0`) so staged hunks drop out of the unreviewed queue while unstaged edits remain highlighted.
+  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, colorscheme-blended green/amber/red backgrounds, inline deleted ghost lines (`<leader>mdi`), rendered side-by-side diff split (`<leader>mds`), and an upgraded Diff Review HUD (`<leader>mdc`).
+  - **Hunk & Section Triage**: Accept & stage hunk into Git index (`<leader>mda`, `git apply --cached` when `stage_on_accept = true`), unstage hunk back to unreviewed queue (`<leader>mdu`), revert hunk (`<leader>mdx`), accept/stage entire section (`<leader>mdA`), revert entire section (`<leader>mdX`), and auto-advance to the next unreviewed hunk (`auto_advance_on_triage = true`).
+  - **Base Cycling & Branch Picker**: Cycle `index ➔ HEAD ➔ checkpoint` (`<leader>mdb`) or pick any git branch, `merge-base`, commit, index, `HEAD`, or local checkpoint (`<leader>mdB` / `:SuperMarkdown diff_base_picker`).
+- **Incremental Review Checkpoints & Auto-Checkpointing (`spec/checkpoint.lua`)**:
+  - Persist a local per-file snapshot in Neovim cache (`<leader>mdk`) so you can diff against **`Since Last Review`** across multiple AI rounds before committing.
+  - When `diff.auto_checkpoint_on_dispatch = true` (default), dispatching a prompt via `llm/harness.lua` automatically snapshots a checkpoint beforehand so the AI's next edit round is cleanly isolated.
+- **Focus ONLY Changes vs HEAD or Branch (`<leader>mdF`) & Changed-Only View (`<leader>mD`)**:
+  - `<leader>mD` folds unchanged sections across Editor, Live Preview Pane, TOC Sidebar, and Review Cockpit.
+  - `<leader>mdF` / `:SuperMarkdown focus_changes [ref|off]` lets you choose `HEAD` or any git branch, folds unchanged sections, and enables `focus.lua`'s `"changes"` scope to dim unchanged prose while keeping diff hunks (+ context) and changed section headings bright.
+- **Approval Drift Detection & Stale Approval Diff (`<leader>mdS`)**:
+  - Record a content hash and snapshot per `APPROVED` section.
+  - If an AI harness modifies an already-`APPROVED` section, automatically flag its TOC/heading badge as **`STALE`** and let the reviewer press `<leader>mdS` (`:SuperMarkdown stale_diff`) to inspect the exact diff since that section was approved.
+- **Live Preview Pane & Browser Diff Mirroring (`preview_pane.lua`, `web_preview.lua`)**:
+  - `preview_pane.refresh_diff()` mirrors active diff highlights, signs, and ghost lines into the Live Preview / Reader Mode buffer (with `<leader>md*` review keymaps available directly in Reader Mode).
+  - `web_preview.lua` exposes a branch/base selector dropdown (`/api/diff_base`), a **"Changes Only"** filter toggle with changed-section indicators, theme-matched Mermaid rendering, syntax highlighting, and code block copy buttons.
+- **Review Cockpit & Statusline Telemetry (`review_session.lua`, `statusline.lua`)**:
+  - Review Cockpit supports `[A]` Stage Section, `[b]` Base Picker, `[f]` Changed-Only filter, `[d]` Dispatch to AI, and base/delta counters.
+  - Statusline displays active diff base and unreviewed/total hunk counts (e.g., `󰜥 Idx:2/5`).
 - **Live "What the AI Just Changed" Digest**:
   - When `auto_refresh` reloads a disk modification written by an AI harness, display a compact, non-blocking notification/HUD digest (e.g., `AI updated 2 sections (+14 / -3, 1 diagram changed) · press ]c to jump`).
 - **Direct AI Harness Dispatch (Zero Copy-Paste Targeted Edits)**:
   - Extend `llm/init.lua` with a pluggable **Harness Transport** (`tmux` pane target, Neovim terminal job, CLI command such as `super-harness` / `agy` / `claude` / `codex`, or custom Lua callback).
-  - From any visual selection, section, or diff hunk, prompt for a 1-line human directive and dispatch the exact `file:start-end` anchor + section context + instruction directly to the active AI harness.
-  - Provide a one-click **"Send Pending Review Directives"** command to dispatch all inline `[?]` / `REJECTED` / review comments directly to the harness and track them for re-verification once addressed.
+  - From any visual selection, section, or diff hunk, press `<leader>mgi` to dispatch the exact `file:start-end` anchor + section context + instruction directly to the active AI harness, or `<leader>mgd` to send all pending `[?]` / `REJECTED` / review directives.
 - **Visual Mermaid Before/After Diff**:
-  - When a ```` ```mermaid ```` block changes relative to `HEAD` or the last review checkpoint, allow `<leader>mp` to toggle **Before ↔ After** (or side-by-side) rendered diagrams so architectural changes can be verified visually rather than reading raw Mermaid text diffs.
-- **Per-Hunk Accept / Revert**:
-  - In diff and Review Cockpit modes, allow accepting a single hunk (advancing the checkpoint for that hunk) or reverting just that hunk back to the checkpoint without discarding other AI edits.
+  - When a ```` ```mermaid ```` block changes relative to `HEAD` or the last review checkpoint, allow `<leader>mp` to toggle **Before ↔ After** rendered diagrams so architectural changes can be verified visually.
 
 ```mermaid
 flowchart LR
@@ -270,18 +321,45 @@ flowchart LR
 
 ## 4. Keybindings & User Experience
 
+> **Prefix-Safe Keybindings**: Buffer-local keymaps automatically omit `nowait = true` on any key sequence that is a prefix of other keymaps (`<leader>md`, `<leader>mr`, `<leader>ms`, `<leader>mz`) so `which-key` submenus and multi-key chords remain accessible.
+
+### 4.1 Core Rendering, Navigation & Authoring
+
 | Mode | Keymap | Command | Description |
 | :--- | :--- | :--- | :--- |
 | Normal | `<leader>mr` | `:SuperMarkdown toggle` | Toggle in-buffer rendering |
-| Normal | `<leader>mo` | `:SuperMarkdown toc` | Open Table of Contents (Telescope / Picker) |
-| Normal | `<leader>ms` | `:SuperMarkdown toc_sidebar` | Toggle TOC outline sidebar |
-| Normal | `<leader>mp` | `:SuperMarkdown mermaid_preview` | Preview Mermaid diagram under cursor |
+| Normal | `<leader>mv` / `<leader>mV` | `:SuperMarkdown preview` / `reader_mode` | Toggle Live Preview Pane / Enter Reader Mode |
+| Normal | `<leader>mW` / `<leader>mB` | `:SuperMarkdown web_preview` | Open Live Browser Preview / Side-by-Side Browser Preview |
+| Normal | `<leader>mo` / `<leader>ms` | `:SuperMarkdown toc` / `toc_sidebar` | Open TOC Picker / Toggle TOC Sidebar |
+| Normal | `<leader>mH` | `:SuperMarkdown sticky [last\|stack]` | Toggle Sticky Stacked Headers (or switch compact `last` / `stack` mode) |
+| Normal | `<leader>mf` / `<leader>mz` | `:SuperMarkdown focus` / `zen` | Toggle Focus Mode / Reading Focus Zoom |
+| Normal | `<leader>mp` / `<leader>mm` | `:SuperMarkdown mermaid` / `mermaid_renderer` | Preview Mermaid diagram / Cycle renderer |
 | Normal | `<leader>mx` | `:SuperMarkdown checkbox_toggle` | Toggle/cycle checkbox under cursor |
 | Normal | `<leader>mtf` | `:SuperMarkdown table_format` | Auto-format current Markdown table |
 | Normal | `<leader>ml` | `:SuperMarkdown follow_link` | Follow link under cursor |
+| Normal/Visual | `za` / `zc` / `zo` | `:SuperMarkdown fold_*` | Toggle / collapse / expand folds (line or visual range) across views |
 | Insert | `<CR>` | (smart list enter) | Auto-continue list bullet / number |
-| Normal/Insert | `<Tab>` | `:SuperMarkdown table_next` | Jump to next table cell |
-| Normal/Insert | `<S-Tab>` | `:SuperMarkdown table_prev` | Jump to previous table cell |
+| Normal/Insert | `<Tab>` / `<S-Tab>` | `:SuperMarkdown table_next` / `table_prev` | Jump to next / previous table cell |
+
+### 4.2 Diff Triage & AI Harness Review Loop (`<leader>md*`, `<leader>mg*`)
+
+| Mode | Keymap | Command | Description |
+| :--- | :--- | :--- | :--- |
+| Normal | `<leader>md` | `:SuperMarkdown diff` | Toggle Git Spec change highlights |
+| Normal | `<leader>mdc` | `:SuperMarkdown diff_hud` | Open Agent Spec Changes & Review HUD |
+| Normal | `<leader>mds` | `:SuperMarkdown diff_split` | Toggle rendered side-by-side Git diff |
+| Normal | `<leader>mdi` | `:SuperMarkdown diff_inline` | Toggle inline deleted/previous ghost lines |
+| Normal | `<leader>mdk` | `:SuperMarkdown checkpoint` | Set local review checkpoint (`Since Last Review`) |
+| Normal | `<leader>mdb` | `:SuperMarkdown diff_base` | Cycle diff base (`index ➔ HEAD ➔ checkpoint`) |
+| Normal | `<leader>mdB` | `:SuperMarkdown diff_base_picker` | Pick diff base (Index / HEAD / merge-base / Branch / Commit / Checkpoint) |
+| Normal | `<leader>mD` | `:SuperMarkdown changed_only` | Toggle Changed-Only view (fold unchanged sections) |
+| Normal | `<leader>mdF` | `:SuperMarkdown focus_changes [ref]` | Focus ONLY changes vs `HEAD` or chosen Git branch (fold + dim unchanged) |
+| Normal | `<leader>mda` / `<leader>mdu` | `:SuperMarkdown hunk_accept` / `hunk_unstage` | Stage/accept hunk into Git index / Unstage hunk back to queue |
+| Normal | `<leader>mdx` | `:SuperMarkdown hunk_revert` | Revert hunk under cursor to diff base |
+| Normal | `<leader>mdA` / `<leader>mdX` | `:SuperMarkdown section_accept` / `section_revert` | Stage/accept or revert all hunks in current section |
+| Normal | `<leader>mdS` | `:SuperMarkdown stale_diff` | Inspect exact diff since section was approved (Approval Drift) |
+| Normal/Visual | `<leader>mgi` / `<leader>mgd` | `:SuperMarkdown ask_ai` / `send_directives` | Dispatch targeted edit / pending review directives to AI harness |
+| Normal | `]c` / `[c` | `:SuperMarkdown next_change` / `prev_change` | Jump to next / previous changed hunk |
 
 ---
 
@@ -349,12 +427,35 @@ Compact non-blocking summary toast/HUD when `auto_refresh` detects external AI h
 - @impl: lua/super-markdown/spec/diff.lua:1
 - @test: tests/test_ai_review_loop.lua:1
 
+**REQ-12**: Git Index Staging Queue, Section Triage & Branch Focus Changes
+Histogram line diff + similarity-paired word diff defaulting to Git Index (`:0`) with per-hunk/per-section staging (`<leader>mda`/`<leader>mdA`), unstaging (`<leader>mdu`), reverting (`<leader>mdx`/`<leader>mdX`), branch/base picker (`<leader>mdB`), stale approval diff (`<leader>mdS`), and Focus ONLY Changes (`<leader>mdF`).
+- @impl: lua/super-markdown/spec/diff.lua:1
+- @test: tests/test_diff_suite.lua:1
+
+**REQ-13**: Window-Bounded Sticky Stacked Headers & Compact Last-Header Mode
+Sticky context header float supporting `"stack"` and `"last"` modes (`<leader>mH`), strictly clamped to target window width and height (UTF-8 truncation, `wrap = false`, `WinResized` sync, `noautocmd = true` orphan prevention).
+- @impl: lua/super-markdown/sticky.lua:1
+- @test: tests/test_diff_suite.lua:305
+
+**REQ-14**: Editorial Typographic Heading Hierarchy & Visual-Mode Range Folding
+Editorial heading rules/weights (`style = "editorial"`) and visual-mode (`x`) cross-view range folding across Editor, Live Preview Pane, and TOC Sidebar.
+- @impl: lua/super-markdown/render/headings.lua:1
+- @test: tests/run_all.lua:1191
+
+**REQ-15**: Live Preview Pane & Browser Diff/Branch Review
+Mirror active diff highlights/ghost lines into Live Preview Pane (with `<leader>md*` review bindings) and expose branch selector + Changes-Only toggle in Live Browser Preview.
+- @impl: lua/super-markdown/web_preview.lua:1
+- @test: tests/test_web_preview.lua:1
+
 ### 6.2 Review Audit Directives
 
 - [x] Integrate full pure-Lua Termaid parser
-- [x] Implement AST-aware heading folding
+- [x] Implement AST-aware heading folding & Visual-mode range folding (`REQ-14`)
 - [x] Implement incremental Review Checkpoints & Changed-Only View (`REQ-06`, `REQ-07`)
 - [x] Implement Direct AI Harness Dispatch & Approval Drift Radar (`REQ-08`, `REQ-09`)
+- [x] Implement Git Index staging queue, section triage & Focus Changes vs Branch (`REQ-12`)
+- [x] Enforce strict window bounds & orphan prevention on Sticky Stacked Headers (`REQ-13`)
+- [x] Mirror diff review into Live Preview Pane & Live Browser Preview (`REQ-15`)
 - [ ] Implement live LSP hover for spec cross-references
 - [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
 - [!] Ensure background git diff subcommands never block the UI thread during editing

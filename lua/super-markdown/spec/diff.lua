@@ -1296,6 +1296,20 @@ function M.jump_prev(bufnr)
   vim.notify(string.format("SuperMarkdown Diff: Hunk %d/%d (L%d) [wrapped]", #hunks, #hunks, last.start_line), vim.log.levels.INFO)
 end
 
+--- Refresh any open side-by-side diff splits tracking `bufnr` so left base & split colors stay in sync
+--- @param bufnr number
+--- @return boolean refreshed
+local function refresh_active_diff_splits(bufnr)
+  local refreshed = false
+  for tab, sess in pairs(split_sessions) do
+    if sess and sess.source_buf == bufnr and vim.api.nvim_tabpage_is_valid(tab) and type(sess.reload_left_base) == "function" then
+      pcall(sess.reload_left_base)
+      refreshed = true
+    end
+  end
+  return refreshed
+end
+
 --- Close an active rendered side-by-side diff session cleanly
 --- @param tabpage? number
 function M.close_diff_split(tabpage)
@@ -1315,7 +1329,7 @@ function M.close_diff_split(tabpage)
     end)
   end
 
-  -- Restore/remove temporary split keymaps (`q`, `Q`, `<Esc>`, `<C-n>`, `<C-p>`) on source_buf if no other diff split uses it
+  -- Restore/remove temporary split keymaps (`q`, `Q`, `<Esc>`, `<C-j>`, `<C-k>`, `<C-n>`, `<C-p>`) on source_buf if no other diff split uses it
   if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
     local still_used = false
     for _, other in pairs(split_sessions) do
@@ -1326,7 +1340,7 @@ function M.close_diff_split(tabpage)
     end
     if not still_used then
       local saved = sess.prev_source_keys or {}
-      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-n>", "<C-p>" }) do
+      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-j>", "<C-k>", "<C-n>", "<C-p>" }) do
         pcall(vim.keymap.del, "n", key, { buffer = sess.source_buf })
         local prev_m = saved[key]
         if prev_m and (prev_m.callback or prev_m.rhs) then
@@ -1446,11 +1460,11 @@ function M.open_diff_split(bufnr, base_ref)
 
   -- Enable Neovim native diff mode on both panes with clean diff foldtext & winbars
   local function format_winbars(lbl, cur_hunks, cur_stats)
-    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [<C-n>/<C-p>] jump · [b] base · [A] stage · [X] revert · [q/<Esc>] close ", lbl, file_name)
+    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [A] accept · [X] revert · [u] unstage · [<C-j>/<C-k>] jump · [b] base · [q/<Esc>] close ", lbl, file_name)
     local delta_str = (#cur_hunks > 0)
       and string.format("+%d ~%d -%d · %d hunk(s)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
       or "No differences"
-    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  [<C-n>/<C-p>] jump · [q/<Esc>] close ", file_name, delta_str)
+    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  [<leader>mda] accept · [<leader>mdx] revert · [<C-j>/<C-k>] jump · [q/<Esc>] close ", file_name, delta_str)
     pcall(vim.api.nvim_set_option_value, "winbar", left_wb, { win = left_win })
     pcall(vim.api.nvim_set_option_value, "winbar", right_wb, { win = right_win })
   end
@@ -1499,7 +1513,7 @@ function M.open_diff_split(bufnr, base_ref)
   local prev_source_keys = {}
   pcall(function()
     vim.api.nvim_buf_call(bufnr, function()
-      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-n>", "<C-p>" }) do
+      for _, key in ipairs({ "q", "Q", "<Esc>", "<C-j>", "<C-k>", "<C-n>", "<C-p>" }) do
         local m = vim.fn.maparg(key, "n", false, true)
         if type(m) == "table" and m.buffer == 1 and (m.rhs or m.callback) then
           prev_source_keys[key] = m
@@ -1583,7 +1597,7 @@ function M.open_diff_split(bufnr, base_ref)
     pcall(vim.cmd, "syncbind")
     vim.notify(
       string.format(
-        "SuperMarkdown Diff: Hunk %d/%d (L%d)%s · <C-n>/<C-p> jump",
+        "SuperMarkdown Diff: Hunk %d/%d (L%d)%s · <C-j>/<C-k> jump",
         target_idx,
         #cur_hunks,
         h.start_line or 1,
@@ -1606,8 +1620,13 @@ function M.open_diff_split(bufnr, base_ref)
     end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: Quit Side-by-Side Diff Split" })
   end
 
-  -- Allow pressing `<C-n>` (next change) and `<C-p>` (prev change) in Normal mode from the right working pane
-  for _, nav in ipairs({ { key = "<C-n>", dir = 1, desc = "Next Diff Hunk" }, { key = "<C-p>", dir = -1, desc = "Previous Diff Hunk" } }) do
+  -- Allow pressing `<C-j>`/`<C-n>` (next change) and `<C-k>`/`<C-p>` (prev change) from the right working pane
+  for _, nav in ipairs({
+    { key = "<C-j>", dir = 1, desc = "Next Diff Hunk" },
+    { key = "<C-k>", dir = -1, desc = "Previous Diff Hunk" },
+    { key = "<C-n>", dir = 1, desc = "Next Diff Hunk" },
+    { key = "<C-p>", dir = -1, desc = "Previous Diff Hunk" },
+  }) do
     vim.keymap.set("n", nav.key, function()
       local cur_t = vim.api.nvim_get_current_tabpage()
       if split_sessions[cur_t] then
@@ -1653,28 +1672,65 @@ function M.open_diff_split(bufnr, base_ref)
       vim.cmd("diffupdate")
     end
   end
+  sess.reload_left_base = reload_left_base
+  local km = (config.options and config.options.keymaps) or {}
+  local function left_accept_hunk()
+    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    if M.accept_hunk_at_cursor(bufnr, line, { no_advance = true }) then
+      if get_diff_opts().auto_advance_on_triage then
+        local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+        local rem = M.compute_diff(bufnr, active_ref)
+        if #rem > 0 then
+          jump_diff_split(1)
+        end
+      end
+    end
+  end
+  local function left_revert_hunk()
+    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    M.revert_hunk_at_cursor(bufnr, line, { no_advance = true })
+  end
+  local function left_unstage_hunk()
+    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    M.unstage_hunk_at_cursor(bufnr, line)
+  end
+
   vim.keymap.set("n", "q", function() M.close_diff_split(diff_tab) end, left_opts)
   vim.keymap.set("n", "Q", function() M.close_diff_split(diff_tab) end, left_opts)
   vim.keymap.set("n", "<Esc>", function() M.close_diff_split(diff_tab) end, left_opts)
+  vim.keymap.set("n", "<C-j>", function() jump_diff_split(1) end, left_opts)
+  vim.keymap.set("n", "<C-k>", function() jump_diff_split(-1) end, left_opts)
   vim.keymap.set("n", "<C-n>", function() jump_diff_split(1) end, left_opts)
   vim.keymap.set("n", "<C-p>", function() jump_diff_split(-1) end, left_opts)
   vim.keymap.set("n", "a", function()
     local line = vim.api.nvim_win_get_cursor(right_win)[1]
     review.review_approve(bufnr, line)
-    vim.cmd("diffupdate")
+    reload_left_base()
   end, left_opts)
-  vim.keymap.set("n", "A", function()
-    local line = vim.api.nvim_win_get_cursor(right_win)[1]
-    if M.accept_hunk_at_cursor(bufnr, line, { no_advance = true }) then
-      reload_left_base()
-    end
-  end, left_opts)
-  vim.keymap.set("n", "X", function()
-    local line = vim.api.nvim_win_get_cursor(right_win)[1]
-    if M.revert_hunk_at_cursor(bufnr, line, { no_advance = true }) then
-      vim.cmd("diffupdate")
-    end
-  end, left_opts)
+  vim.keymap.set("n", "A", left_accept_hunk, left_opts)
+  vim.keymap.set("n", "u", left_unstage_hunk, left_opts)
+  vim.keymap.set("n", "X", left_revert_hunk, left_opts)
+  if km.hunk_accept and km.hunk_accept ~= "" then
+    vim.keymap.set("n", km.hunk_accept, left_accept_hunk, left_opts)
+  end
+  if km.hunk_unstage and km.hunk_unstage ~= "" then
+    vim.keymap.set("n", km.hunk_unstage, left_unstage_hunk, left_opts)
+  end
+  if km.hunk_revert and km.hunk_revert ~= "" then
+    vim.keymap.set("n", km.hunk_revert, left_revert_hunk, left_opts)
+  end
+  if km.section_accept and km.section_accept ~= "" then
+    vim.keymap.set("n", km.section_accept, function()
+      local line = vim.api.nvim_win_get_cursor(right_win)[1]
+      M.accept_section_at_cursor(bufnr, line)
+    end, left_opts)
+  end
+  if km.section_revert and km.section_revert ~= "" then
+    vim.keymap.set("n", km.section_revert, function()
+      local line = vim.api.nvim_win_get_cursor(right_win)[1]
+      M.revert_section_at_cursor(bufnr, line)
+    end, left_opts)
+  end
   vim.keymap.set("n", "x", function()
     local line = vim.api.nvim_win_get_cursor(right_win)[1]
     review.review_reject(bufnr, nil, line)
@@ -1702,7 +1758,7 @@ function M.open_diff_split(bufnr, base_ref)
   else
     vim.notify(
       string.format(
-        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · <C-n>/<C-p> or ]c/[c to jump · 'q'/'<Esc>' to close",
+        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · <C-j>/<C-k> or ]c/[c to jump · 'q'/'<Esc>' to close",
         source_label,
         #hunks,
         stats.added or 0,
@@ -2140,7 +2196,9 @@ function M.toggle_base_mode(bufnr)
 
   diff_states[bufnr].base_ref = next_ref
   M.invalidate_cache(bufnr)
-  M.render(bufnr, { base_ref = next_ref })
+  if not refresh_active_diff_splits(bufnr) then
+    M.render(bufnr, { base_ref = next_ref })
+  end
   local label = (next_ref == "index") and "git Index (:0 · Unreviewed Queue)"
     or ((next_ref == "checkpoint") and "Since Last Review (Checkpoint)" or ("git " .. next_ref))
   vim.notify("SuperMarkdown Diff Base ➔ " .. label .. " 󰄵", vim.log.levels.INFO)
@@ -2313,7 +2371,9 @@ function M.pick_base_ref(bufnr, on_chosen, opts)
     diff_states[bufnr] = diff_states[bufnr] or {}
     diff_states[bufnr].base_ref = choice.ref
     M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = choice.ref })
+    if not refresh_active_diff_splits(bufnr) then
+      M.render(bufnr, { base_ref = choice.ref })
+    end
     vim.notify("SuperMarkdown Diff Base ➔ " .. choice.ref .. " 󰄵", vim.log.levels.INFO)
     if type(on_chosen) == "function" then
       on_chosen(choice.ref)
@@ -2389,7 +2449,9 @@ function M.accept_hunk_at_cursor(bufnr, lnum, opts)
     diff_states[bufnr] = diff_states[bufnr] or {}
     diff_states[bufnr].base_ref = "index"
     M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = "index" })
+    if not refresh_active_diff_splits(bufnr) then
+      M.render(bufnr, { base_ref = "index" })
+    end
     local rem = M.compute_diff(bufnr, "index")
     if not opts.silent then
       vim.notify(
@@ -2416,7 +2478,9 @@ function M.accept_hunk_at_cursor(bufnr, lnum, opts)
     diff_states[bufnr] = diff_states[bufnr] or {}
     diff_states[bufnr].base_ref = "checkpoint"
     M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = "checkpoint" })
+    if not refresh_active_diff_splits(bufnr) then
+      M.render(bufnr, { base_ref = "checkpoint" })
+    end
     if not opts.silent then
       vim.notify(string.format("SuperMarkdown: Accepted hunk at L%d into review checkpoint 󰄵", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
     end
@@ -2479,10 +2543,12 @@ function M.unstage_hunk_at_cursor(bufnr, lnum, opts)
   end
 
   M.invalidate_cache(bufnr)
-  if diff_states[bufnr] and diff_states[bufnr].enabled then
-    M.render(bufnr)
-  else
-    notify_ui_refresh(bufnr)
+  if not refresh_active_diff_splits(bufnr) then
+    if diff_states[bufnr] and diff_states[bufnr].enabled then
+      M.render(bufnr)
+    else
+      notify_ui_refresh(bufnr)
+    end
   end
   if not opts.silent then
     vim.notify(string.format("SuperMarkdown: Unstaged hunk at L%d back to unreviewed queue 󰕌", target_hunk.start_line or 1), vim.log.levels.INFO)
@@ -2509,10 +2575,12 @@ function M.revert_hunk_at_cursor(bufnr, lnum, opts)
   local ok = checkpoint.revert_hunk(bufnr, hunk)
   if ok then
     M.invalidate_cache(bufnr)
-    if diff_states[bufnr] and diff_states[bufnr].enabled then
-      M.render(bufnr)
-    else
-      notify_ui_refresh(bufnr)
+    if not refresh_active_diff_splits(bufnr) then
+      if diff_states[bufnr] and diff_states[bufnr].enabled then
+        M.render(bufnr)
+      else
+        notify_ui_refresh(bufnr)
+      end
     end
     if not opts.silent then
       vim.notify(string.format("SuperMarkdown: Reverted hunk at L%d to base 󰕌", hunk.start_line or hunk.new_start or 1), vim.log.levels.INFO)
@@ -2609,10 +2677,12 @@ function M.revert_section_at_cursor(bufnr, lnum)
 
   if reverted > 0 then
     M.invalidate_cache(bufnr)
-    if diff_states[bufnr] and diff_states[bufnr].enabled then
-      M.render(bufnr)
-    else
-      notify_ui_refresh(bufnr)
+    if not refresh_active_diff_splits(bufnr) then
+      if diff_states[bufnr] and diff_states[bufnr].enabled then
+        M.render(bufnr)
+      else
+        notify_ui_refresh(bufnr)
+      end
     end
   end
 
