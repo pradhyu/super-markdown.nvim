@@ -230,6 +230,7 @@ end
 --- @param bufnr number Buffer number
 function M.attach_win(win, bufnr)
   if not win or win == -1 or not vim.api.nvim_win_is_valid(win) then return end
+  if vim.wo[win].diff then return end
   local opts = (config.options and config.options.folds) or {}
   if opts.enabled == false then return end
 

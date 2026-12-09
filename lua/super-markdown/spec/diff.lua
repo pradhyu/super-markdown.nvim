@@ -1250,9 +1250,35 @@ function M.close_diff_split(tabpage)
     end)
   end
 
+  -- Restore/remove temporary `q` close keymap on source_buf if no other diff split uses it
+  if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
+    local still_used = false
+    for _, other in pairs(split_sessions) do
+      if other and other.source_buf == sess.source_buf then
+        still_used = true
+        break
+      end
+    end
+    if not still_used then
+      pcall(vim.keymap.del, "n", "q", { buffer = sess.source_buf })
+      if sess.prev_source_q and sess.prev_source_q.rhs then
+        local pq = sess.prev_source_q
+        pcall(vim.keymap.set, "n", "q", pq.callback or pq.rhs, {
+          buffer = sess.source_buf,
+          silent = pq.silent == 1,
+          noremap = pq.noremap == 1,
+          nowait = pq.nowait == 1,
+          expr = pq.expr == 1,
+          desc = pq.desc,
+        })
+      end
+    end
+  end
+
   -- Close the diff tab if we created a dedicated tab, else just close base_win
   if vim.api.nvim_tabpage_is_valid(tabpage) and #vim.api.nvim_list_tabpages() > 1 then
-    pcall(vim.cmd, "tabclose")
+    local tabnr = vim.api.nvim_tabpage_get_number(tabpage)
+    pcall(vim.cmd, tostring(tabnr) .. "tabclose")
   elseif sess.base_win and vim.api.nvim_win_is_valid(sess.base_win) then
     pcall(vim.api.nvim_win_close, sess.base_win, true)
   end
@@ -1284,12 +1310,28 @@ function M.open_diff_split(bufnr, base_ref)
     return nil
   end
 
+  -- Reload external disk edits (e.g. from an AI agent) if the buffer has no unsaved edits
+  if not vim.bo[bufnr].modified and vim.api.nvim_buf_get_name(bufnr) ~= "" then
+    pcall(vim.cmd, "checktime " .. bufnr)
+  end
+
   base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
   M.invalidate_cache(bufnr)
   local old_lines, source_label = M.get_base_lines(bufnr, base_ref)
   if not old_lines then
     vim.notify("SuperMarkdown: Could not load base version (" .. base_ref .. ") for side-by-side diff", vim.log.levels.WARN)
     return nil
+  end
+
+  local hunks, stats = M.compute_diff(bufnr, base_ref)
+  -- If diffing against git index shows 0 unstaged hunks, check if there are staged changes vs HEAD
+  if #hunks == 0 and (base_ref == "index" or base_ref == ":0") then
+    local head_hunks, head_stats = M.compute_diff(bufnr, "HEAD")
+    if #head_hunks > 0 then
+      base_ref = "HEAD"
+      old_lines, source_label = M.get_base_lines(bufnr, "HEAD")
+      hunks, stats = head_hunks, head_stats
+    end
   end
 
   local file_name = vim.fs.basename(vim.api.nvim_buf_get_name(bufnr))
@@ -1325,18 +1367,52 @@ function M.open_diff_split(bufnr, base_ref)
     render.render(bufnr)
   end)
 
-  -- Enable Neovim native diff mode on both panes
+  -- Enable Neovim native diff mode on both panes with clean diff foldtext & winbars
+  local function format_winbars(lbl, cur_hunks, cur_stats)
+    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [q] close · [b] base · [A] stage · [X] revert ", lbl, file_name)
+    local delta_str = (#cur_hunks > 0)
+      and string.format("+%d ~%d -%d · %d hunk(s)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
+      or "No differences"
+    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  ]c/[c jump · [q] close ", file_name, delta_str)
+    pcall(vim.api.nvim_set_option_value, "winbar", left_wb, { win = left_win })
+    pcall(vim.api.nvim_set_option_value, "winbar", right_wb, { win = right_win })
+  end
+
   vim.api.nvim_win_call(left_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = left_win })
+    pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = left_win })
   end)
   vim.api.nvim_win_call(right_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = right_win })
+    pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = right_win })
   end)
+  format_winbars(source_label, hunks, stats)
 
-  -- Focus the editable right pane
+  -- Also render in-buffer diff signs/highlights on the right working pane (without duplicate
+  -- inline ghost deleted lines, since the left split already shows the full base text side-by-side)
+  pcall(M.render, bufnr, { base_ref = base_ref, show_inline_deleted = false })
+
+  -- Focus the editable right pane and jump straight to the first changed hunk so diff is immediately visible
   vim.api.nvim_set_current_win(right_win)
+  if #hunks > 0 and hunks[1].start_line then
+    local total = vim.api.nvim_buf_line_count(bufnr)
+    local target_line = math.max(1, math.min(total, hunks[1].start_line))
+    pcall(vim.api.nvim_win_set_cursor, right_win, { target_line, 0 })
+    pcall(vim.cmd, "normal! zvzz")
+    pcall(vim.cmd, "diffupdate")
+  end
+
+  local prev_source_q = nil
+  pcall(function()
+    local m = vim.api.nvim_buf_call(bufnr, function()
+      return vim.fn.maparg("q", "n", false, true)
+    end)
+    if type(m) == "table" and m.buffer == 1 and (m.rhs or m.callback) then
+      prev_source_q = m
+    end
+  end)
 
   local sess = {
     tab = diff_tab,
@@ -1346,15 +1422,41 @@ function M.open_diff_split(bufnr, base_ref)
     base_buf = base_buf,
     base_win = left_win,
     base_ref = base_ref,
+    prev_source_q = prev_source_q,
   }
   split_sessions[diff_tab] = sess
+
+  -- Allow pressing `q` from the right working pane too to quit back from the split diff
+  vim.keymap.set("n", "q", function()
+    local cur_t = vim.api.nvim_get_current_tabpage()
+    if split_sessions[cur_t] then
+      M.close_diff_split(cur_t)
+    else
+      vim.api.nvim_feedkeys("q", "n", false)
+    end
+  end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: Quit Side-by-Side Diff Split" })
+
+  -- Clean up temporary keymap if user closes the diff tab via :tabclose
+  local close_aug = vim.api.nvim_create_augroup("SuperMarkdownDiffSplit_" .. diff_tab, { clear = true })
+  vim.api.nvim_create_autocmd("TabClosed", {
+    group = close_aug,
+    callback = function()
+      if split_sessions[diff_tab] and not vim.api.nvim_tabpage_is_valid(diff_tab) then
+        M.close_diff_split(diff_tab)
+        pcall(vim.api.nvim_del_augroup_by_id, close_aug)
+      end
+    end,
+  })
 
   -- Convenient review, staging & close keymaps on the read-only left pane
   local review = require("super-markdown.spec.review")
   local left_opts = { buffer = base_buf, silent = true, nowait = true }
   local function reload_left_base()
+    local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
     M.invalidate_cache(bufnr)
-    local updated_old = M.get_base_lines(bufnr, diff_states[bufnr] and diff_states[bufnr].base_ref or base_ref) or {}
+    local updated_old, updated_lbl = M.get_base_lines(bufnr, active_ref)
+    updated_old = updated_old or {}
+    local cur_hunks, cur_stats = M.compute_diff(bufnr, active_ref)
     if vim.api.nvim_buf_is_valid(base_buf) then
       vim.bo[base_buf].modifiable = true
       vim.bo[base_buf].readonly = false
@@ -1362,6 +1464,8 @@ function M.open_diff_split(bufnr, base_ref)
       vim.bo[base_buf].modifiable = false
       vim.bo[base_buf].readonly = true
       pcall(function() require("super-markdown.render").render(base_buf) end)
+      pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false })
+      format_winbars(updated_lbl or active_ref, cur_hunks, cur_stats)
       vim.cmd("diffupdate")
     end
   end
@@ -1402,10 +1506,24 @@ function M.open_diff_split(bufnr, base_ref)
     review.review_export(bufnr)
   end, left_opts)
 
-  vim.notify(
-    string.format("SuperMarkdown Side-by-Side Diff (%s ↔ Working) · Press 'q' in left pane or :SuperMarkdown diff_split to close", source_label),
-    vim.log.levels.INFO
-  )
+  if #hunks == 0 then
+    vim.notify(
+      string.format("SuperMarkdown Side-by-Side Diff (%s ↔ Working): No differences · Press 'b' in left pane to pick another branch/base, or 'q' to close", source_label),
+      vim.log.levels.INFO
+    )
+  else
+    vim.notify(
+      string.format(
+        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · ]c/[c to jump · 'q' or <leader>mds to close",
+        source_label,
+        #hunks,
+        stats.added or 0,
+        stats.modified or 0,
+        stats.deleted or 0
+      ),
+      vim.log.levels.INFO
+    )
+  end
   return sess
 end
 
