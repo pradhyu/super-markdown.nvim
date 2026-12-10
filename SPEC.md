@@ -9,25 +9,25 @@
 ### 1.1 The Markdown Dilemma in Neovim
 Markdown is the lingua franca of documentation, research, task tracking, technical specifications, and knowledge management. However, the existing Neovim markdown ecosystem suffers from fragmentation:
 
-| Existing Plugin                | Strengths                    | Critical Limitations                                                                                                                 |
-| :----------------------------- | :--------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- |
-| `render-markdown.nvim`         | In-buffer extmark rendering  | ❌ No Mermaid diagram rendering<br>❌ No Telescope TOC outline<br>❌ No table navigation/auto-formatter                              |
-| `iamcco/markdown-preview.nvim` | Full HTML/Mermaid preview    | ❌ Out-of-editor experience (external browser)<br>❌ Heavy Node.js/Yarn build step<br>❌ Disconnects editing from reading            |
-| `markview.nvim`                | Visual in-buffer decorations | ❌ Heavy performance overhead on large files<br>❌ Fragile Treesitter queries across updates<br>❌ No diagram preview engine         |
+| Existing Plugin                | Strengths                    | Critical Limitations                                                                                                                      |
+| :----------------------------- | :--------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `render-markdown.nvim`         | In-buffer extmark rendering  | ❌ No Mermaid diagram rendering<br>❌ No Telescope TOC outline<br>❌ No table navigation/auto-formatter                                   |
+| `iamcco/markdown-preview.nvim` | Full HTML/Mermaid preview    | ❌ Out-of-editor experience (external browser)<br>❌ Heavy Node.js/Yarn build step<br>❌ Disconnects editing from reading                 |
+| `markview.nvim`                | Visual in-buffer decorations | ❌ Heavy performance overhead on large files<br>❌ Fragile Treesitter queries across updates<br>❌ No diagram preview engine              |
 | `3rd/image.nvim`               | Terminal image rendering     | ❌ Requires Luarocks/C Magick bindings<br>❌ Scrolling artifacts & high crash potential<br>❌ No markdown-specific diagram workflows |
 
 ### 1.2 The Solution: `super-markdown.nvim`
 `super-markdown.nvim` unifies the modern markdown experience into a cohesive, zero-friction plugin designed to look gorgeous, operate asynchronously, and feel native to Neovim:
 
 1. **Same-Buffer Live Rendering & Preview**:
-   - In-buffer visual enhancement using Neovim extmarks, virtual lines, and 1:1 in-place conceal (<16ms cold render on 500-line specs).
-   - Editorial heading banners, level icons, task/review/approval-drift rollup badges, and subtle background highlights.
-   - Interactive checkboxes (`[ ]`, `[x]`, `[-]`, `[/]`, `[!]`, `[?]`) with single-keystroke cycling and strict GFM marker matching.
-   - Obsidian, GitHub & Review callouts/admonitions (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!APPROVED]`, `[!REJECTED]`, `[!AGENT]`, `[!SECURITY]`, `[!RISK]`).
+   - In-buffer visual enhancement using Neovim extmarks, virtual lines, and conceal.
+   - Heading banners, level icons, and subtle background highlights.
+   - Interactive checkboxes (`[ ]`, `[x]`, `[-]`, `[/]`, `[!]`, `[?]`) with single-keystroke cycling.
+   - Obsidian & GitHub callouts/admonitions (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`, `[!TODO]`).
    - Clean Box-Drawing table borders (`┌─┬─┐`, `│ │ │`, `├─┼─┤`, `└─┴─┘`).
    - Fenced code blocks with language badges and border frames.
-   - Elegant horizontal dividers, concealed markdown links (skipping inline code spans), Risk Radar, and AI Fluff Radar.
-   - Instant toggle (`:SuperMarkdown toggle` / `<leader>mT`) with zero delay.
+   - Elegant horizontal dividers and concealed markdown link styling.
+   - Instant toggle (`:SuperMarkdown toggle`) with zero delay.
 
 2. **Full Mermaid Diagram Rendering Engine**:
    - Detects ````mermaid` fenced blocks across the buffer.
@@ -57,7 +57,7 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
 6. **AI Agent Spec Eyeballing & Human Review Engine**:
    - As Markdown becomes the new code for specification-driven agent workflows, humans must quickly verify, review, and eyeball agent-generated files.
    - **Interactive Spec Eyeballer & Scorecard HUD** (`:SuperMarkdown eyeball` / `<leader>mE`): Bird's-eye metrics, read/skim times, readiness scorecard, and interactive section review table (`<CR>`, `a`, `r`, `q`, `s`, `e`).
-   - **Executive Skim / X-Ray Mode** (`:SuperMarkdown skim` / `<leader>mX`): Dims paragraph prose, letting structural headings, tables, BDD scenarios, callouts, and diagrams pop for 10x-speed reviews.
+   - **Executive Skim / X-Ray Mode** (`:SuperMarkdown skim` / `<leader>msm`): Dims paragraph prose, letting structural headings, tables, BDD scenarios, callouts, and diagrams pop for 10x-speed reviews.
    - **AI Boilerplate & Fluff Radar**: Identifies and dims conversational chatbot filler (`"Certainly!"`, `"Without further ado"`).
    - **Critical Hazard Radar** (`]w` / `[w`): Flags destructive operations (`rm -rf`, `DROP TABLE`, `kill -9`), hardcoded credentials, security bypasses, and breaking changes.
    - **Acceptance Criteria & BDD Scenarios** (`]s` / `[s`): Formatted badges for Given / When / Then steps and `AC-*` codes.
@@ -193,7 +193,7 @@ super-markdown.nvim/
   If cached PNG exists, skip network/CLI and display immediately.
 - **Compilation Cascade**:
   1. Local CLI: Check for `mmdc` executable in `$PATH`.
-  2. Cloud API (opt-in via `mermaid.allow_cloud = true`, disabled by default for spec privacy): Async HTTPS POST to `https://mermaid.ink/svg/<base64>` using `vim.system({"curl", ...})`.
+  2. Cloud API: Async HTTPS POST to `https://mermaid.ink/svg/<base64>` or `kroki.io` using `vim.system({"curl", ...})`.
   3. Image conversion: Uses `/usr/bin/magick` (or `rsvg-convert`) to convert SVG to high-res PNG.
   4. Text / ASCII Engines:
      - **Termaid Engine** (`renderer = "termaid"` or `"auto"`): When `termaid` is installed, uses `termaid --format styled-json` for A* edge-routed 2D terminal diagrams with live extmark style mapping (`node`, `edge`, `arrow`, `label`, `edge_label`, `subgraph`) across 18 Mermaid diagram types.
@@ -281,9 +281,9 @@ super-markdown.nvim/
 
 - **Git Index Staging Queue & Multi-Base Diff Engine (`spec/diff.lua`)**:
   - **Default Base = Git Index (`diff.base_ref = "index"`)**: Compares working tree against staged Git index (`:0`) so staged hunks drop out of the unreviewed queue while unstaged edits remain highlighted.
-  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, unmistakable green-add / red-delete backgrounds (at priority 130/140 above heading & codeblock fills), first-press inline previous/deleted ghost lines (`<leader>mdi` showing unstaged diff immediately), rendered side-by-side diff split (`<leader>mds` with live edit/save sync in green split mode, `%<`-protected winbars, `<C-j>`/`<C-k>` and `]c`/`[c` hunk nav across both panes, left-pane `b` / either-pane `<leader>mdB` branch & base picker, `<leader>mdb` base cycling from either pane, live `A`/`X`/`u` & `<leader>mda`/`<leader>mdx`/`<leader>mdu` hunk triage, native diff fold sync, and `q`/`<Esc>` quit), and an upgraded Diff Review HUD (`<leader>mdc`).
-  - **Hunk & Section Triage**: Accept & stage hunk into Git index (`<leader>mda`, standalone single-hunk `git apply --cached` when `stage_on_accept = true`), unstage hunk back to unreviewed queue (`<leader>mdu`, anchored directly at index line numbers for drift-free multi-hunk unstaging), revert hunk (`<leader>mdx`), accept/stage entire section (`<leader>mdA`), revert entire section (`<leader>mdX`), and auto-advance to the next unreviewed hunk (`auto_advance_on_triage = true`).
-  - **Base Cycling & Branch Picker**: Cycle `index ➔ HEAD` (plus `checkpoint` when saved) from either pane (`<leader>mdb`), or pick any git branch, `merge-base`, commit, index, `HEAD`, or local checkpoint (`<leader>mdB`, `:SuperMarkdown diff_base_picker`, or `b` in the left diff split pane).
+  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, colorscheme-blended green/amber/red backgrounds, inline deleted ghost lines (`<leader>mdi`), rendered side-by-side diff split (`<leader>mds`), and an upgraded Diff Review HUD (`<leader>mdc`).
+  - **Hunk & Section Triage**: Accept & stage hunk into Git index (`<leader>mda`, `git apply --cached` when `stage_on_accept = true`), unstage hunk back to unreviewed queue (`<leader>mdu`), revert hunk (`<leader>mdx`), accept/stage entire section (`<leader>mdA`), revert entire section (`<leader>mdX`), and auto-advance to the next unreviewed hunk (`auto_advance_on_triage = true`).
+  - **Base Cycling & Branch Picker**: Cycle `index ➔ HEAD ➔ checkpoint` (`<leader>mdb`) or pick any git branch, `merge-base`, commit, index, `HEAD`, or local checkpoint (`<leader>mdB` / `:SuperMarkdown diff_base_picker`).
 - **Incremental Review Checkpoints & Auto-Checkpointing (`spec/checkpoint.lua`)**:
   - Persist a local per-file snapshot in Neovim cache (`<leader>mdk`) so you can diff against **`Since Last Review`** across multiple AI rounds before committing.
   - When `diff.auto_checkpoint_on_dispatch = true` (default), dispatching a prompt via `llm/harness.lua` automatically snapshots a checkpoint beforehand so the AI's next edit round is cleanly isolated.
@@ -321,7 +321,7 @@ flowchart LR
 
 ## 4. Keybindings & User Experience
 
-> **Prefix-Collision-Free Keybindings**: Default keymaps have zero prefix collisions (`<leader>md`, `<leader>mr`, and `<leader>mz` are pure `which-key` submenus). Buffer-local keymap setup omits `nowait = true` on custom prefix sequences and automatically clears stale legacy `SuperMarkdown` buffer prefix bindings (e.g., `<leader>md`) that would otherwise intercept `<leader>mds` / `<leader>mdd`.
+> **Prefix-Safe Keybindings**: Buffer-local keymaps automatically omit `nowait = true` on any key sequence that is a prefix of other keymaps (`<leader>md`, `<leader>mr`, `<leader>ms`, `<leader>mz`) so `which-key` submenus and multi-key chords remain accessible.
 
 ### 4.1 Core Rendering, Navigation & Authoring
 
@@ -344,23 +344,23 @@ flowchart LR
 
 ### 4.2 Diff Triage & AI Harness Review Loop (`<leader>md*`, `<leader>mg*`)
 
-| Mode          | Keymap                        | Command                                            | Description                                                                     |
-| :------------ | :---------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------------ |
-| Normal        | `<leader>mdd`                 | `:SuperMarkdown diff`                              | Toggle Git Spec change highlights                                               |
-| Normal        | `<leader>mdc`                 | `:SuperMarkdown diff_hud`                          | Open Agent Spec Changes & Review HUD                                            |
-| Normal        | `<leader>mds`                 | `:SuperMarkdown diff_split`                        | Toggle rendered side-by-side Git diff (`<C-j>`/`<C-k>` & `]c`/`[c` jump, `b` pick base in left pane, `q`/`<Esc>` close) |
-| Normal        | `<leader>mdi`                 | `:SuperMarkdown diff_inline`                       | Show/toggle inline unstaged previous/deleted ghost lines                                                                 |
-| Normal        | `<leader>mdk`                 | `:SuperMarkdown checkpoint`                        | Set local review checkpoint (`Since Last Review`)                                                                        |
-| Normal        | `<leader>mdb`                 | `:SuperMarkdown diff_base`                         | Cycle diff base (`index ➔ HEAD` [➔ `checkpoint`]) from either pane                                                       |
-| Normal        | `<leader>mdB`                 | `:SuperMarkdown diff_base_picker`                  | Pick diff base (Index / HEAD / merge-base / Branch / Commit / Checkpoint) from either pane                               |
-| Normal        | `<leader>mD`                  | `:SuperMarkdown changed_only`                      | Toggle Changed-Only view (fold unchanged sections)                              |
-| Normal        | `<leader>mdF`                 | `:SuperMarkdown focus_changes [ref]`               | Focus ONLY changes vs `HEAD` or chosen Git branch (fold + dim unchanged)        |
-| Normal        | `<leader>mda` / `<leader>mdu` | `:SuperMarkdown hunk_accept` / `hunk_unstage`      | Stage/accept hunk into Git index / Unstage hunk back to queue                   |
-| Normal        | `<leader>mdx`                 | `:SuperMarkdown hunk_revert`                       | Revert hunk under cursor to diff base                                           |
-| Normal        | `<leader>mdA` / `<leader>mdX` | `:SuperMarkdown section_accept` / `section_revert` | Stage/accept or revert all hunks in current section                             |
-| Normal        | `<leader>mdS`                 | `:SuperMarkdown stale_diff`                        | Inspect exact diff since section was approved (Approval Drift)                  |
-| Normal/Visual | `<leader>mgi` / `<leader>mgd` | `:SuperMarkdown ask_ai` / `send_directives`        | Dispatch targeted edit / pending review directives to AI harness                |
-| Normal        | `]c` / `[c`                   | `:SuperMarkdown next_change` / `prev_change`       | Jump to next / previous changed hunk                                            |
+| Mode          | Keymap                        | Command                                            | Description                                                               |
+| :------------ | :---------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------ |
+| Normal        | `<leader>md`                  | `:SuperMarkdown diff`                              | Toggle Git Spec change highlights                                         |
+| Normal        | `<leader>mdc`                 | `:SuperMarkdown diff_hud`                          | Open Agent Spec Changes & Review HUD                                      |
+| Normal        | `<leader>mds`                 | `:SuperMarkdown diff_split`                        | Toggle rendered side-by-side Git diff                                     |
+| Normal        | `<leader>mdi`                 | `:SuperMarkdown diff_inline`                       | Toggle inline deleted/previous ghost lines                                |
+| Normal        | `<leader>mdk`                 | `:SuperMarkdown checkpoint`                        | Set local review checkpoint (`Since Last Review`)                         |
+| Normal        | `<leader>mdb`                 | `:SuperMarkdown diff_base`                         | Cycle diff base (`index ➔ HEAD ➔ checkpoint`)                             |
+| Normal        | `<leader>mdB`                 | `:SuperMarkdown diff_base_picker`                  | Pick diff base (Index / HEAD / merge-base / Branch / Commit / Checkpoint) |
+| Normal        | `<leader>mD`                  | `:SuperMarkdown changed_only`                      | Toggle Changed-Only view (fold unchanged sections)                        |
+| Normal        | `<leader>mdF`                 | `:SuperMarkdown focus_changes [ref]`               | Focus ONLY changes vs `HEAD` or chosen Git branch (fold + dim unchanged)  |
+| Normal        | `<leader>mda` / `<leader>mdu` | `:SuperMarkdown hunk_accept` / `hunk_unstage`      | Stage/accept hunk into Git index / Unstage hunk back to queue             |
+| Normal        | `<leader>mdx`                 | `:SuperMarkdown hunk_revert`                       | Revert hunk under cursor to diff base                                     |
+| Normal        | `<leader>mdA` / `<leader>mdX` | `:SuperMarkdown section_accept` / `section_revert` | Stage/accept or revert all hunks in current section                       |
+| Normal        | `<leader>mdS`                 | `:SuperMarkdown stale_diff`                        | Inspect exact diff since section was approved (Approval Drift)            |
+| Normal/Visual | `<leader>mgi` / `<leader>mgd` | `:SuperMarkdown ask_ai` / `send_directives`        | Dispatch targeted edit / pending review directives to AI harness          |
+| Normal        | `]c` / `[c`                   | `:SuperMarkdown next_change` / `prev_change`       | Jump to next / previous changed hunk                                      |
 
 ---
 
@@ -448,16 +448,6 @@ Mirror active diff highlights/ghost lines into Live Preview Pane (with `<leader>
 - @impl: lua/super-markdown/web_preview.lua:1
 - @test: tests/test_web_preview.lua:1
 
-**REQ-16**: Lossless 1:1 Inline Bullet & Checkbox Rendering + Conflicting Renderer Suppression
-Render single-cell bullets, indent guides, and checkboxes with 1:1 in-place `conceal` (preserving column geometry and preventing leading characters from being eaten under external overlays), restrict checkboxes to valid `[ xX-/!?]` markers followed by whitespace/EOL, skip link concealment inside inline code, and suppress conflicting `render-markdown.nvim` / `markview.nvim` overlays on managed buffers.
-- @impl: lua/super-markdown/render/lists.lua:1
-- @test: tests/test_inline.lua:170
-
-**REQ-17**: Pre-Filtered Review Visual Cues & Sub-16ms Render Performance
-Use lowercase plain-substring `hint` pre-filters (`risks.match_line`, `fluff.match_line`), O(1) first-byte gates (`lists`, `checkboxes`, `divider`, `bdd`), glyph-width caching, single-pass window width queries, and cached `toc.get_headings` in `focus.lua` to cut 1,400-line cold analysis by 6.6× and cold rendering by 2.8× while ensuring accurate multi-tag `@impl`/`@test`, `<leader>mSd` status hints, `Scenario:`/`Acceptance Criteria:` rollups, and aligned `REQ`/`FR`/`NFR`/`SEC`/`TC`/`UC`/`API` badges.
-- @impl: lua/super-markdown/render/spec_tags.lua:1
-- @test: tests/test_inline.lua:472
-
 ### 6.2 Review Audit Directives
 
 - [x] Integrate full pure-Lua Termaid parser
@@ -467,7 +457,6 @@ Use lowercase plain-substring `hint` pre-filters (`risks.match_line`, `fluff.mat
 - [x] Implement Git Index staging queue, section triage & Focus Changes vs Branch (`REQ-12`)
 - [x] Enforce strict window bounds & orphan prevention on Sticky Stacked Headers (`REQ-13`)
 - [x] Mirror diff review into Live Preview Pane & Live Browser Preview (`REQ-15`)
-- [x] Verify & optimize all review visual cues and sub-16ms spec rendering (`REQ-16`, `REQ-17`)
 - [ ] Implement live LSP hover for spec cross-references
 - [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
 - [!] Ensure background git diff subcommands never block the UI thread during editing
