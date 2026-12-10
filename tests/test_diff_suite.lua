@@ -505,6 +505,14 @@ assert_eq(vim.wo[mds_sess.source_win].foldmethod, "diff", "expand_all (zR) insid
 folds.collapse_all()
 assert_eq(vim.wo[mds_sess.base_win].foldmethod, "diff", "collapse_all (zM) inside diff split preserves foldmethod='diff' on left pane")
 
+-- Calling <leader>mdb (toggle_base_mode) while focused in LEFT base pane updates source_buf & reloads left pane
+vim.api.nvim_set_current_win(mds_sess.base_win)
+local base_before = diff.get_base_mode(mds_buf)
+diff.toggle_base_mode()
+assert_true(diff.get_base_mode(mds_buf) ~= base_before, "toggle_base_mode from left base pane switches source_buf base ref")
+diff.toggle_base_mode()
+assert_eq(diff.get_base_mode(mds_buf), base_before, "toggle_base_mode from left base pane cycles back cleanly")
+
 diff.close_diff_split(mds_sess.tab)
 
 -- [Test 18] Multi-Hunk Staging & Unstaging (BOF Add + Middle Change + EOF Delete) Without Index Corruption
