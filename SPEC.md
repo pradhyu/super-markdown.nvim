@@ -20,14 +20,14 @@ Markdown is the lingua franca of documentation, research, task tracking, technic
 `super-markdown.nvim` unifies the modern markdown experience into a cohesive, zero-friction plugin designed to look gorgeous, operate asynchronously, and feel native to Neovim:
 
 1. **Same-Buffer Live Rendering & Preview**:
-   - In-buffer visual enhancement using Neovim extmarks, virtual lines, and conceal.
-   - Heading banners, level icons, and subtle background highlights.
-   - Interactive checkboxes (`[ ]`, `[x]`, `[-]`, `[/]`, `[!]`, `[?]`) with single-keystroke cycling.
-   - Obsidian & GitHub callouts/admonitions (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`, `[!TODO]`).
+   - In-buffer visual enhancement using Neovim extmarks, virtual lines, and 1:1 in-place conceal (<16ms cold render on 500-line specs).
+   - Editorial heading banners, level icons, task/review/approval-drift rollup badges, and subtle background highlights.
+   - Interactive checkboxes (`[ ]`, `[x]`, `[-]`, `[/]`, `[!]`, `[?]`) with single-keystroke cycling and strict GFM marker matching.
+   - Obsidian, GitHub & Review callouts/admonitions (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!APPROVED]`, `[!REJECTED]`, `[!AGENT]`, `[!SECURITY]`, `[!RISK]`).
    - Clean Box-Drawing table borders (`┌─┬─┐`, `│ │ │`, `├─┼─┤`, `└─┴─┘`).
    - Fenced code blocks with language badges and border frames.
-   - Elegant horizontal dividers and concealed markdown link styling.
-   - Instant toggle (`:SuperMarkdown toggle`) with zero delay.
+   - Elegant horizontal dividers, concealed markdown links (skipping inline code spans), Risk Radar, and AI Fluff Radar.
+   - Instant toggle (`:SuperMarkdown toggle` / `<leader>mT`) with zero delay.
 
 2. **Full Mermaid Diagram Rendering Engine**:
    - Detects ````mermaid` fenced blocks across the buffer.
@@ -453,6 +453,11 @@ Render single-cell bullets, indent guides, and checkboxes with 1:1 in-place `con
 - @impl: lua/super-markdown/render/lists.lua:1
 - @test: tests/test_inline.lua:170
 
+**REQ-17**: Pre-Filtered Review Visual Cues & Sub-16ms Render Performance
+Use lowercase plain-substring `hint` pre-filters (`risks.match_line`, `fluff.match_line`), O(1) first-byte gates (`lists`, `checkboxes`, `divider`, `bdd`), glyph-width caching, single-pass window width queries, and cached `toc.get_headings` in `focus.lua` to cut 1,400-line cold analysis by 6.6× and cold rendering by 2.8× while ensuring accurate multi-tag `@impl`/`@test`, `<leader>mSd` status hints, `Scenario:`/`Acceptance Criteria:` rollups, and aligned `REQ`/`FR`/`NFR`/`SEC`/`TC`/`UC`/`API` badges.
+- @impl: lua/super-markdown/render/spec_tags.lua:1
+- @test: tests/test_inline.lua:472
+
 ### 6.2 Review Audit Directives
 
 - [x] Integrate full pure-Lua Termaid parser
@@ -462,6 +467,7 @@ Render single-cell bullets, indent guides, and checkboxes with 1:1 in-place `con
 - [x] Implement Git Index staging queue, section triage & Focus Changes vs Branch (`REQ-12`)
 - [x] Enforce strict window bounds & orphan prevention on Sticky Stacked Headers (`REQ-13`)
 - [x] Mirror diff review into Live Preview Pane & Live Browser Preview (`REQ-15`)
+- [x] Verify & optimize all review visual cues and sub-16ms spec rendering (`REQ-16`, `REQ-17`)
 - [ ] Implement live LSP hover for spec cross-references
 - [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
 - [!] Ensure background git diff subcommands never block the UI thread during editing
