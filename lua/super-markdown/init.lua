@@ -167,9 +167,11 @@ function M.setup_buffer_keymaps(bufnr)
   -- executes the prefix immediately and hides all child options.
   local prefix_lhs = {}
   local all_lhs = {}
+  local lhs_set = {}
   for _, v in pairs(km) do
     if type(v) == "string" and v ~= "" then
       table.insert(all_lhs, v)
+      lhs_set[v] = true
     end
   end
   for _, a in ipairs(all_lhs) do
@@ -178,6 +180,24 @@ function M.setup_buffer_keymaps(bufnr)
         prefix_lhs[a] = true
         break
       end
+    end
+  end
+
+  -- Clear any stale buffer-local SuperMarkdown prefix mappings (e.g. legacy `<leader>md` -> `:SuperMarkdown diff`
+  -- from older user configs) that strictly collide with active child mappings like `<leader>mds` / `<leader>mdd`.
+  local checked_prefixes = {}
+  local leader_key = vim.g.mapleader or "\\"
+  for _, lhs in ipairs(all_lhs) do
+    local prefix = lhs:match("^(<leader>%w%w)%w+$")
+    if prefix and not lhs_set[prefix] and not checked_prefixes[prefix] then
+      checked_prefixes[prefix] = true
+      local expanded_prefix = prefix:gsub("^<leader>", leader_key)
+      pcall(vim.api.nvim_buf_call, bufnr, function()
+        local existing = vim.fn.maparg(expanded_prefix, "n", false, true)
+        if type(existing) == "table" and existing.buffer == 1 and type(existing.rhs) == "string" and existing.rhs:find("SuperMarkdown", 1, true) then
+          pcall(vim.keymap.del, "n", prefix, { buffer = bufnr })
+        end
+      end)
     end
   end
 

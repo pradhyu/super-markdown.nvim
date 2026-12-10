@@ -440,6 +440,152 @@ pcall(vim.api.nvim_win_close, other_win, true)
 sticky.disable()
 assert_eq(count_sticky_floats(), 0, "Disabling sticky headers leaves zero sticky floats")
 
+-- [Test 17] Side-by-Side Diff (<leader>mds) Live Edit, Jump ]c/[c from Left Pane, Winbar & Diff Folds
+print("\n[Test 17] Side-by-Side Diff Live Edit, Navigation, Winbar & Folds")
+local mds_path = tmp_dir .. "/mds_live.md"
+local mds_orig = {
+  "# Title",
+  "Line 2",
+  "Line 3",
+  "Line 4",
+  "Line 5",
+  "Line 6",
+}
+vim.fn.writefile(mds_orig, mds_path)
+vim.fn.system(string.format("git -C %s add mds_live.md && git -C %s commit -q -m 'add mds_live'", vim.fn.shellescape(tmp_dir), vim.fn.shellescape(tmp_dir)))
+
+local mds_mod = {
+  "Inserted at BOF",
+  "# Title",
+  "Line 2",
+  "Line 3 changed",
+  "Line 4",
+  "Line 5",
+}
+vim.fn.writefile(mds_mod, mds_path)
+vim.cmd("edit " .. vim.fn.fnameescape(mds_path))
+local mds_buf = vim.api.nvim_get_current_buf()
+
+local mds_sess = diff.open_diff_split(mds_buf)
+assert_true(mds_sess ~= nil, "open_diff_split created session on multi-hunk file")
+assert_true(vim.wo[mds_sess.base_win].winbar:find("%<", 1, true) ~= nil, "Left winbar protects BASE label from left-truncation with %<")
+assert_true(vim.wo[mds_sess.source_win].winbar:find("%<", 1, true) ~= nil, "Right winbar protects WORKING label from left-truncation with %<")
+
+-- Edit right pane and fire TextChanged + BufWritePost: split_green_mode must stay intact (0 amber, 0 ghost lines)
+vim.api.nvim_buf_set_lines(mds_buf, 3, 4, false, { "Line 3 edited live" })
+vim.api.nvim_exec_autocmds("TextChanged", { buffer = mds_buf })
+vim.cmd("silent write")
+local ns_d = vim.api.nvim_create_namespace("super_markdown_spec_diff")
+local r_marks = vim.api.nvim_buf_get_extmarks(mds_buf, ns_d, 0, -1, { details = true })
+local amber_cnt, ghost_cnt, green_cnt = 0, 0, 0
+for _, m in ipairs(r_marks) do
+  local d = m[4]
+  if d.line_hl_group == "SuperMarkdownDiffChangeLine" then amber_cnt = amber_cnt + 1 end
+  if d.line_hl_group == "SuperMarkdownDiffSplitAddLine" or d.line_hl_group == "SuperMarkdownDiffAddLine" then green_cnt = green_cnt + 1 end
+  if d.virt_lines and #d.virt_lines > 0 then ghost_cnt = ghost_cnt + #d.virt_lines end
+end
+assert_eq(amber_cnt, 0, "Live edit/save inside diff split keeps green split mode (0 amber lines)")
+assert_eq(ghost_cnt, 0, "Live edit/save inside diff split injects 0 ghost virtual lines")
+assert_true(green_cnt >= 2, "Live edit/save inside diff split preserves green add/change highlights")
+
+-- Jump ]c / [c from LEFT pane syncs cursor across panes
+vim.api.nvim_set_current_win(mds_sess.base_win)
+vim.api.nvim_win_set_cursor(mds_sess.base_win, { 1, 0 })
+diff.jump_next()
+assert_true(vim.api.nvim_win_get_cursor(mds_sess.base_win)[1] > 1, "jump_next (]c) works from left base pane")
+local after_next_r = vim.api.nvim_win_get_cursor(mds_sess.source_win)[1]
+diff.jump_prev()
+assert_true(vim.api.nvim_win_get_cursor(mds_sess.source_win)[1] ~= after_next_r, "jump_prev ([c) works from left base pane")
+
+-- Diff folds (zR / zM) inside diff split preserve foldmethod='diff' on both panes
+local folds = require("super-markdown.folds")
+folds.expand_all()
+assert_eq(vim.wo[mds_sess.base_win].foldmethod, "diff", "expand_all (zR) inside diff split preserves foldmethod='diff' on left pane")
+assert_eq(vim.wo[mds_sess.source_win].foldmethod, "diff", "expand_all (zR) inside diff split preserves foldmethod='diff' on right pane")
+folds.collapse_all()
+assert_eq(vim.wo[mds_sess.base_win].foldmethod, "diff", "collapse_all (zM) inside diff split preserves foldmethod='diff' on left pane")
+
+diff.close_diff_split(mds_sess.tab)
+
+-- [Test 18] Multi-Hunk Staging & Unstaging (BOF Add + Middle Change + EOF Delete) Without Index Corruption
+print("\n[Test 18] Multi-Hunk Staging & Unstaging (BOF/Middle/EOF)")
+vim.fn.writefile(mds_mod, mds_path)
+vim.cmd("edit!")
+diff.invalidate_cache(mds_buf)
+local mh = diff.compute_diff(mds_buf, "index")
+assert_eq(#mh, 3, "3 hunks detected (BOF add, middle change, EOF delete)")
+
+-- Stage all 3 hunks in reverse order (EOF delete -> middle change -> BOF add)
+for i = #mh, 1, -1 do
+  assert_eq(diff.accept_hunk_at_cursor(mds_buf, mh[i].start_line, { no_advance = true, silent = true }), true, "Staged hunk #" .. i)
+end
+assert_eq(#diff.compute_diff(mds_buf, "index"), 0, "0 unstaged hunks after staging all 3")
+assert_eq(diff.get_staged_summary(mds_buf).hunk_count, 3, "3 staged hunks vs HEAD")
+
+-- Unstage all 3 hunks in reverse order (must cleanly restore 0 staged hunks with zero line-offset drift!)
+for step = 1, 3 do
+  local st = diff.get_staged_summary(mds_buf)
+  local target = st.hunks[#st.hunks]
+  assert_eq(diff.unstage_hunk_at_cursor(mds_buf, target.start_line, { silent = true }), true, "Unstaged reverse step " .. step)
+end
+assert_eq(diff.get_staged_summary(mds_buf).hunk_count, 0, "0 staged hunks remain after unstaging all 3 (no git index corruption)")
+local cached_empty = vim.trim(vim.fn.system(string.format("git -C %s diff --cached -- mds_live.md", vim.fn.shellescape(tmp_dir))))
+assert_eq(cached_empty, "", "git diff --cached is completely empty after unstaging all hunks")
+
+-- [Test 19] toggle_base_mode Cycles Cleanly Without Fabricating Empty Checkpoint
+print("\n[Test 19] toggle_base_mode Cycle Integrity")
+diff.invalidate_cache(mds_buf)
+diff.render(mds_buf, { base_ref = "index" })
+assert_eq(diff.get_base_mode(mds_buf), "index", "Starts on git index base")
+diff.toggle_base_mode(mds_buf)
+assert_eq(diff.get_base_mode(mds_buf), "HEAD", "Cycles index -> HEAD")
+diff.toggle_base_mode(mds_buf)
+assert_eq(diff.get_base_mode(mds_buf), "index", "Cycles HEAD -> index cleanly when no checkpoint exists")
+assert_eq(#diff.compute_diff(mds_buf), 3, "All 3 hunks remain visible after cycling base")
+
+-- [Test 20] Opening <leader>mds From Live Preview Pane Resolves Source Markdown Buffer
+print("\n[Test 20] Side-by-Side Diff From Preview Pane")
+local pp = require("super-markdown.preview_pane")
+pp.open({ bufnr = mds_buf })
+vim.api.nvim_set_current_win(pp.get_window())
+local pp_sess = diff.open_diff_split()
+assert_true(pp_sess ~= nil, "open_diff_split succeeds when invoked from Live Preview Pane")
+assert_eq(pp_sess and pp_sess.source_buf, mds_buf, "Resolved underlying markdown buffer from preview pane")
+if pp_sess then diff.close_diff_split(pp_sess.tab) end
+pp.close()
+
+-- [Test 21] Stale Legacy <leader>md Prefix Collision Auto-Cleared on Buffer Keymap Setup
+print("\n[Test 21] Stale Legacy Prefix Keymap Collision Resolution")
+vim.g.mapleader = " "
+vim.keymap.set("n", "<leader>md", "<cmd>SuperMarkdown diff<cr>", { buffer = mds_buf })
+sm.setup_buffer_keymaps(mds_buf)
+local stale_md = vim.api.nvim_buf_call(mds_buf, function()
+  return vim.fn.maparg(" md", "n", false, true)
+end)
+assert_eq(stale_md.rhs, nil, "Stale legacy '<leader>md' SuperMarkdown prefix mapping cleared so '<leader>mds' never collides")
+local active_mds = vim.api.nvim_buf_call(mds_buf, function()
+  return vim.fn.maparg(" mds", "n", false, true)
+end)
+assert_true(active_mds.callback ~= nil, "'<leader>mds' side-by-side diff mapping active")
+
+-- [Test 22] Fresh <leader>mdi (toggle_inline_deleted) Shows Unstaged Ghost Lines on First Press
+print("\n[Test 22] Fresh <leader>mdi Shows Unstaged Diff Ghost Lines on First Press")
+diff.clear(mds_buf)
+assert_eq(diff.is_enabled(mds_buf), false, "Diff starts disabled before fresh <leader>mdi")
+local first_mdi = diff.toggle_inline_deleted(mds_buf)
+assert_eq(first_mdi, true, "First press of <leader>mdi when diff is off enables and SHOWS inline ghost lines")
+assert_eq(diff.get_base_mode(mds_buf), "index", "Fresh <leader>mdi diffs against git index (unstaged changes)")
+local mdi_marks = vim.api.nvim_buf_get_extmarks(mds_buf, ns_d, 0, -1, { details = true })
+local mdi_ghosts = 0
+for _, m in ipairs(mdi_marks) do
+  if m[4].virt_lines and #m[4].virt_lines > 0 then
+    mdi_ghosts = mdi_ghosts + #m[4].virt_lines
+  end
+end
+assert_true(mdi_ghosts >= 2, "First press of <leader>mdi renders previous/deleted unstaged ghost lines")
+local second_mdi = diff.toggle_inline_deleted(mds_buf)
+assert_eq(second_mdi, false, "Second press of <leader>mdi toggles inline ghost lines OFF")
+
 -- Cleanup temp repo
 vim.fn.delete(tmp_dir, "rf")
 

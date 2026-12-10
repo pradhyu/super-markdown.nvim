@@ -448,9 +448,30 @@ local function ensure_folds_attached(wins)
   end
 end
 
+local function run_native_diff_fold(cmd, all_diff_wins)
+  local cur_win = vim.api.nvim_get_current_win()
+  if not (vim.api.nvim_win_is_valid(cur_win) and vim.wo[cur_win].diff) then
+    return false
+  end
+  if all_diff_wins then
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_win_is_valid(w) and vim.wo[w].diff then
+        pcall(vim.api.nvim_win_call, w, function()
+          vim.cmd("normal! " .. cmd)
+        end)
+      end
+    end
+  else
+    pcall(vim.cmd, "normal! " .. cmd)
+  end
+  pcall(vim.cmd, "syncbind")
+  return true
+end
+
 --- Collapse a heading and its children across sidebar, edit view, and preview pane
 --- @param target_lnum number|nil Source line number (optional; defaults to heading at active cursor)
 function M.collapse_header(target_lnum)
+  if not target_lnum and run_native_diff_fold("zc", false) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
   target_lnum = resolve_target_lnum(wins, target_lnum)
@@ -508,6 +529,7 @@ end
 --- Expand a heading across sidebar, edit view, and preview pane
 --- @param target_lnum number|nil Source line number (optional)
 function M.expand_header(target_lnum)
+  if not target_lnum and run_native_diff_fold("zo", false) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
   target_lnum = resolve_target_lnum(wins, target_lnum)
@@ -552,6 +574,7 @@ end
 --- Toggle header fold across sidebar, edit view, and preview pane
 --- @param target_lnum number|nil Source line number (optional)
 function M.toggle_header(target_lnum)
+  if not target_lnum and run_native_diff_fold("za", false) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
   target_lnum = resolve_target_lnum(wins, target_lnum)
@@ -689,6 +712,7 @@ end
 
 --- Collapse all sections across sidebar, edit view, and preview pane (zM)
 function M.collapse_all()
+  if run_native_diff_fold("zM", true) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
 
@@ -714,6 +738,7 @@ end
 
 --- Expand all sections across sidebar, edit view, and preview pane (zR)
 function M.expand_all()
+  if run_native_diff_fold("zR", true) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
 
@@ -796,6 +821,7 @@ end
 
 --- Fold more (decrease fold level across views - zm)
 function M.fold_more()
+  if run_native_diff_fold("zm", true) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
   if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
@@ -816,6 +842,7 @@ end
 
 --- Fold less (increase fold level across views - zr)
 function M.fold_less()
+  if run_native_diff_fold("zr", true) then return end
   local wins = M.resolve_windows()
   ensure_folds_attached(wins)
   if wins.source_win and vim.api.nvim_win_is_valid(wins.source_win) then
@@ -838,6 +865,13 @@ end
 --- @return boolean handled
 function M.handle_normal_enter()
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
+  if vim.wo[vim.api.nvim_get_current_win()].diff then
+    if vim.fn.foldclosed(lnum) ~= -1 then
+      run_native_diff_fold("zo", false)
+      return true
+    end
+    return false
+  end
   if vim.fn.foldclosed(lnum) ~= -1 then
     M.expand_header(lnum)
     return true

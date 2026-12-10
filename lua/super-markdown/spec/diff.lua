@@ -1136,16 +1136,53 @@ function M.render_into_buf(source_buf, target_buf, line_map)
   apply_diff_extmarks(source_buf, target_buf, mapped_hunks, target_cfg, st.show_inline_deleted ~= false, analysis, mmd_ranges)
 end
 
+local function resolve_source_buf(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return bufnr end
+  -- If invoked from the read-only left base pane of a side-by-side diff, resolve to its source_buf
+  for tab, sess in pairs(split_sessions) do
+    if sess and sess.base_buf == bufnr and vim.api.nvim_tabpage_is_valid(tab) and sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
+      return sess.source_buf
+    end
+  end
+  local ok_toc, toc = pcall(require, "super-markdown.toc")
+  if ok_toc and type(toc.resolve_markdown_buf) == "function" then
+    local resolved = toc.resolve_markdown_buf(bufnr)
+    if resolved and vim.api.nvim_buf_is_valid(resolved) then
+      return resolved
+    end
+  end
+  return bufnr
+end
+
 --- Attach live auto-refresh autocmds for a buffer with diff mode active
 local function attach_live_refresh(bufnr)
   pcall(vim.api.nvim_clear_autocmds, { group = DIFF_AUGROUP, buffer = bufnr })
   vim.api.nvim_create_autocmd({ "BufWritePost", "InsertLeave", "TextChanged" }, {
     group = DIFF_AUGROUP,
     buffer = bufnr,
-    callback = function()
+    callback = function(ev)
       local st = diff_states[bufnr]
-      if st and st.enabled and vim.api.nvim_buf_is_valid(bufnr) then
-        M.render(bufnr, { base_ref = st.base_ref })
+      if not (st and st.enabled and vim.api.nvim_buf_is_valid(bufnr)) then return end
+      -- If any side-by-side diff split is tracking this buffer, keep BOTH panes in sync
+      -- in split_green_mode (no ghost virtual lines, updated red left marks & winbars).
+      local synced_split = false
+      for tab, sess in pairs(split_sessions) do
+        if sess and sess.source_buf == bufnr and vim.api.nvim_tabpage_is_valid(tab) then
+          if ev and ev.event == "BufWritePost" and type(sess.reload_left_base) == "function" then
+            pcall(sess.reload_left_base)
+          elseif type(sess.sync_live_edit) == "function" then
+            pcall(sess.sync_live_edit)
+          end
+          synced_split = true
+        end
+      end
+      if not synced_split then
+        M.render(bufnr, {
+          base_ref = st.base_ref,
+          show_inline_deleted = st.show_inline_deleted,
+          split_green_mode = st.split_green_mode == true,
+        })
       end
     end,
   })
@@ -1153,9 +1190,9 @@ end
 
 --- Render rich live diff indicators in buffer (tinted lines, word diffs, ghost deleted lines)
 --- @param bufnr? number
---- @param opts? table { base_ref?: string, show_inline_deleted?: boolean }
+--- @param opts? table { base_ref?: string, show_inline_deleted?: boolean, split_green_mode?: boolean }
 function M.render(bufnr, opts)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  bufnr = resolve_source_buf(bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
 
   opts = opts or {}
@@ -1170,12 +1207,17 @@ function M.render(bufnr, opts)
       show_inline_deleted = cfg.show_inline_deleted
     end
   end
+  local split_green_mode = opts.split_green_mode
+  if split_green_mode == nil then
+    split_green_mode = prev.split_green_mode == true
+  end
 
   local hunks, stats = M.compute_diff(bufnr, base_ref)
   diff_states[bufnr] = {
     enabled = true,
     base_ref = base_ref,
     show_inline_deleted = show_inline_deleted,
+    split_green_mode = split_green_mode == true,
     changed_only = prev.changed_only == true,
     hunks = hunks,
     stats = stats,
@@ -1185,7 +1227,7 @@ function M.render(bufnr, opts)
   local analysis = analyzer.analyze(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local mmd_ranges = get_mermaid_ranges(lines)
-  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges, opts.split_green_mode == true)
+  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges, split_green_mode == true)
   notify_ui_refresh(bufnr)
 end
 
@@ -1212,15 +1254,28 @@ end
 --- @param base_ref? string
 --- @return boolean new_state
 function M.toggle(bufnr, base_ref)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  bufnr = resolve_source_buf(bufnr)
   local st = diff_states[bufnr]
   if st and st.enabled and not base_ref then
     M.clear(bufnr)
     vim.notify("SuperMarkdown Spec Diff: Disabled 󰄱", vim.log.levels.INFO)
     return false
   else
+    if vim.api.nvim_buf_is_valid(bufnr) and not vim.bo[bufnr].modified and vim.api.nvim_buf_get_name(bufnr) ~= "" then
+      pcall(vim.cmd, "checktime " .. bufnr)
+    end
     M.invalidate_cache(bufnr)
-    M.render(bufnr, { base_ref = base_ref })
+    local target_ref = base_ref or (st and st.base_ref) or get_diff_opts().base_ref
+    if not base_ref and (target_ref == "index" or target_ref == ":0") then
+      local idx_hunks = M.compute_diff(bufnr, "index")
+      if #idx_hunks == 0 then
+        local head_hunks = M.compute_diff(bufnr, "HEAD")
+        if #head_hunks > 0 then
+          target_ref = "HEAD"
+        end
+      end
+    end
+    M.render(bufnr, { base_ref = target_ref, split_green_mode = false })
     local s = (diff_states[bufnr] and diff_states[bufnr].stats) or {}
     local ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or "HEAD"
     vim.notify(
@@ -1231,20 +1286,53 @@ function M.toggle(bufnr, base_ref)
   end
 end
 
---- Toggle inline ghost deleted/old lines in the active diff view
+--- Toggle inline ghost deleted/old lines in the active diff view.
+--- If diff mode is not yet enabled on the buffer, enables it immediately with inline ghost lines SHOWN.
 --- @param bufnr? number
 --- @return boolean new_show_state
 function M.toggle_inline_deleted(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
-  local st = diff_states[bufnr]
-  local cur = st and st.show_inline_deleted
-  if cur == nil then
-    cur = get_diff_opts().show_inline_deleted
+  bufnr = resolve_source_buf(bufnr)
+  if vim.api.nvim_buf_is_valid(bufnr) and not vim.bo[bufnr].modified and vim.api.nvim_buf_get_name(bufnr) ~= "" then
+    pcall(vim.cmd, "checktime " .. bufnr)
   end
-  local next_val = not cur
-  M.render(bufnr, { show_inline_deleted = next_val })
+  M.invalidate_cache(bufnr)
+
+  local st = diff_states[bufnr]
+  local next_val
+  if not (st and st.enabled) then
+    -- First press when diff is off: turn diff ON and SHOW inline previous/deleted lines immediately
+    next_val = true
+  else
+    local cur = st.show_inline_deleted
+    if cur == nil then
+      cur = get_diff_opts().show_inline_deleted
+    end
+    next_val = not cur
+  end
+
+  local target_ref = (st and st.base_ref) or get_diff_opts().base_ref
+  if target_ref == "index" or target_ref == ":0" then
+    local idx_hunks = M.compute_diff(bufnr, "index")
+    if #idx_hunks == 0 then
+      local head_hunks = M.compute_diff(bufnr, "HEAD")
+      if #head_hunks > 0 then
+        target_ref = "HEAD"
+      end
+    end
+  end
+
+  M.render(bufnr, { base_ref = target_ref, show_inline_deleted = next_val, split_green_mode = false })
+  local s = (diff_states[bufnr] and diff_states[bufnr].stats) or {}
+  local ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or target_ref
   vim.notify(
-    string.format("SuperMarkdown Diff Inline Previous Lines: %s", next_val and "Shown 󰄵" or "Hidden 󰄱"),
+    string.format(
+      "SuperMarkdown Diff Inline Previous Lines (%s · +%d ~%d -%d): %s",
+      ref,
+      s.added or 0,
+      s.modified or 0,
+      s.deleted or 0,
+      next_val and "Shown 󰄵" or "Hidden 󰄱"
+    ),
     vim.log.levels.INFO
   )
   return next_val
@@ -1253,7 +1341,14 @@ end
 --- Jump to next changed block
 --- @param bufnr? number
 function M.jump_next(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local cur_tab = vim.api.nvim_get_current_tabpage()
+  local active_sess = split_sessions[cur_tab]
+  if active_sess and type(active_sess.jump_diff_split) == "function" then
+    active_sess.jump_diff_split(1)
+    return
+  end
+
+  bufnr = resolve_source_buf(bufnr)
   local hunks, _ = M.compute_diff(bufnr)
   if #hunks == 0 then
     vim.notify("SuperMarkdown: No changes detected against " .. M.get_base_mode(bufnr), vim.log.levels.INFO)
@@ -1278,7 +1373,14 @@ end
 --- Jump to previous changed block
 --- @param bufnr? number
 function M.jump_prev(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local cur_tab = vim.api.nvim_get_current_tabpage()
+  local active_sess = split_sessions[cur_tab]
+  if active_sess and type(active_sess.jump_diff_split) == "function" then
+    active_sess.jump_diff_split(-1)
+    return
+  end
+
+  bufnr = resolve_source_buf(bufnr)
   local hunks, _ = M.compute_diff(bufnr)
   if #hunks == 0 then
     vim.notify("SuperMarkdown: No changes detected against " .. M.get_base_mode(bufnr), vim.log.levels.INFO)
@@ -1382,9 +1484,17 @@ function M.close_diff_split(tabpage)
   -- Restore previous diff overlay state on source_buf after closing split diff
   if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
     if sess.prev_diff_enabled then
-      pcall(M.render, sess.source_buf, { base_ref = sess.prev_diff_base, show_inline_deleted = sess.prev_show_inline })
+      pcall(M.render, sess.source_buf, {
+        base_ref = sess.prev_diff_base,
+        show_inline_deleted = sess.prev_show_inline,
+        split_green_mode = false,
+      })
     else
       pcall(M.clear, sess.source_buf)
+      if diff_states[sess.source_buf] then
+        diff_states[sess.source_buf].base_ref = sess.prev_diff_base
+        diff_states[sess.source_buf].split_green_mode = false
+      end
     end
   end
 
@@ -1397,15 +1507,15 @@ end
 --- @param base_ref? string
 --- @return table|nil session
 function M.open_diff_split(bufnr, base_ref)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
-  if not vim.api.nvim_buf_is_valid(bufnr) then return nil end
-
   -- If already inside a diff split tab, toggle it closed
   local cur_tab = vim.api.nvim_get_current_tabpage()
   if split_sessions[cur_tab] then
     M.close_diff_split(cur_tab)
     return nil
   end
+
+  bufnr = resolve_source_buf(bufnr)
+  if not vim.api.nvim_buf_is_valid(bufnr) then return nil end
 
   -- Reload external disk edits (e.g. from an AI agent) if the buffer has no unsaved edits
   if not vim.bo[bufnr].modified and vim.api.nvim_buf_get_name(bufnr) ~= "" then
@@ -1465,12 +1575,21 @@ function M.open_diff_split(bufnr, base_ref)
   end)
 
   -- Enable Neovim native diff mode on both panes with clean diff foldtext & winbars
+  -- Place `%<` after the primary badge so BASE/WORKING label & hunk counts are NEVER truncated on narrow splits.
   local function format_winbars(lbl, cur_hunks, cur_stats)
-    local left_wb = string.format(" %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%*  [A] accept · [X] revert · [u] unstage · [<C-j>/<C-k>] jump · [b] base · [q/<Esc>] close ", lbl, file_name)
+    local left_wb = string.format(
+      " %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%* %%< [A] accept · [X] revert · [u] unstage · [b] base · [q] close ",
+      lbl,
+      file_name
+    )
     local delta_str = (#cur_hunks > 0)
-      and string.format("+%d ~%d -%d · %d hunk(s)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
-      or "No differences"
-    local right_wb = string.format(" %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s (%s) %%*  [<leader>mda] accept · [<leader>mdx] revert · [<C-j>/<C-k>] jump · [q/<Esc>] close ", file_name, delta_str)
+      and string.format("+%d ~%d -%d (%d)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
+      or "Clean"
+    local right_wb = string.format(
+      " %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s · %s %%* %%< [<C-j>/<C-k>] jump · [<leader>mda] accept · [<leader>mdx] revert · [q] close ",
+      file_name,
+      delta_str
+    )
     pcall(vim.api.nvim_set_option_value, "winbar", left_wb, { win = left_win })
     pcall(vim.api.nvim_set_option_value, "winbar", right_wb, { win = right_win })
   end
@@ -1612,6 +1731,7 @@ function M.open_diff_split(bufnr, base_ref)
       vim.log.levels.INFO
     )
   end
+  sess.jump_diff_split = jump_diff_split
 
   -- Allow pressing `q`, `Q`, or `<Esc>` in Normal mode from the right working pane to quit back from the split diff
   for _, close_key in ipairs({ "q", "Q", "<Esc>" }) do
@@ -1659,11 +1779,24 @@ function M.open_diff_split(bufnr, base_ref)
   -- Convenient review, staging & close keymaps on the read-only left pane
   local review = require("super-markdown.spec.review")
   local left_opts = { buffer = base_buf, silent = true, nowait = true }
+  local current_source_label = source_label
+  local function sync_live_edit()
+    local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+    diff_compute_cache[bufnr] = nil
+    local cur_hunks, cur_stats = M.compute_diff(bufnr, active_ref)
+    if vim.api.nvim_buf_is_valid(base_buf) then
+      apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts())
+    end
+    pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true })
+    format_winbars(current_source_label or active_ref, cur_hunks, cur_stats)
+    pcall(vim.cmd, "diffupdate")
+  end
   local function reload_left_base()
     local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
     M.invalidate_cache(bufnr)
     local updated_old, updated_lbl = M.get_base_lines(bufnr, active_ref)
     updated_old = updated_old or {}
+    current_source_label = updated_lbl or active_ref
     local cur_hunks, cur_stats = M.compute_diff(bufnr, active_ref)
     if vim.api.nvim_buf_is_valid(base_buf) then
       vim.bo[base_buf].modifiable = true
@@ -1674,14 +1807,29 @@ function M.open_diff_split(bufnr, base_ref)
       pcall(function() require("super-markdown.render").render(base_buf) end)
       apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts())
       pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true })
-      format_winbars(updated_lbl or active_ref, cur_hunks, cur_stats)
-      vim.cmd("diffupdate")
+      format_winbars(current_source_label, cur_hunks, cur_stats)
+      pcall(vim.cmd, "diffupdate")
     end
   end
+  sess.sync_live_edit = sync_live_edit
   sess.reload_left_base = reload_left_base
   local km = (config.options and config.options.keymaps) or {}
+  -- Resolve the target working line corresponding to the cursor in left_win (important for deleted hunks!)
+  local function resolve_left_target_line()
+    local l_line = vim.api.nvim_win_get_cursor(left_win)[1]
+    local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+    local cur_hunks = M.compute_diff(bufnr, active_ref)
+    for _, h in ipairs(cur_hunks or {}) do
+      local os = h.old_start or 1
+      local oe = os + math.max(1, h.old_count or 1) - 1
+      if l_line >= os and l_line <= oe then
+        return h.start_line or 1
+      end
+    end
+    return vim.api.nvim_win_get_cursor(right_win)[1]
+  end
   local function left_accept_hunk()
-    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    local line = resolve_left_target_line()
     if M.accept_hunk_at_cursor(bufnr, line, { no_advance = true }) then
       if get_diff_opts().auto_advance_on_triage then
         local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
@@ -1693,11 +1841,11 @@ function M.open_diff_split(bufnr, base_ref)
     end
   end
   local function left_revert_hunk()
-    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    local line = resolve_left_target_line()
     M.revert_hunk_at_cursor(bufnr, line, { no_advance = true })
   end
   local function left_unstage_hunk()
-    local line = vim.api.nvim_win_get_cursor(right_win)[1]
+    local line = resolve_left_target_line()
     M.unstage_hunk_at_cursor(bufnr, line)
   end
 
@@ -2179,24 +2327,29 @@ function M.clear_checkpoint(bufnr, opts)
   end
 end
 
---- Toggle diff base cycling: index (Git Staged) -> HEAD -> checkpoint (Since Last Review)
+--- Toggle diff base cycling: index (Git Staged) -> HEAD [-> checkpoint if set]
 --- @param bufnr number|nil
 function M.toggle_base_mode(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  bufnr = resolve_source_buf(bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   diff_states[bufnr] = diff_states[bufnr] or {}
   local cur = M.get_base_mode(bufnr)
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  local has_cp = checkpoint.has_checkpoint(bufnr)
   local next_ref
   if cur == "index" then
     next_ref = "HEAD"
   elseif cur == "HEAD" then
-    if not checkpoint.has_checkpoint(bufnr) then
+    if has_cp then
+      next_ref = "checkpoint"
+    elseif ginfo.is_git then
+      next_ref = "index"
+    else
       checkpoint.set_checkpoint(bufnr, { silent = true })
+      next_ref = "checkpoint"
     end
-    next_ref = "checkpoint"
   else
-    local file_path = vim.api.nvim_buf_get_name(bufnr)
-    local ginfo = get_git_info(file_path, false)
     next_ref = ginfo.is_git and "index" or "HEAD"
   end
 
@@ -2210,11 +2363,15 @@ function M.toggle_base_mode(bufnr)
   vim.notify("SuperMarkdown Diff Base ➔ " .. label .. " 󰄵", vim.log.levels.INFO)
 end
 
---- Build a unified diff patch (--unidiff-zero) for a single hunk to feed to `git apply --cached`
+--- Build a standalone unified diff patch (--unidiff-zero) for a single hunk to feed to `git apply --cached`.
+--- When `opts.reverse` is true, builds a direct forward patch anchored at the target/index line (`raw_start_b`)
+--- with old/new swapped so unstaging a single hunk never suffers line-offset drift from earlier staged hunks.
 --- @param rel_path string repo-relative path
 --- @param hunk table
+--- @param opts? table { reverse?: boolean }
 --- @return string patch
-function M.build_hunk_patch(rel_path, hunk)
+function M.build_hunk_patch(rel_path, hunk, opts)
+  opts = opts or {}
   local sa = hunk.raw_start_a
   local ca = hunk.raw_count_a
   local sb = hunk.raw_start_b
@@ -2226,16 +2383,50 @@ function M.build_hunk_patch(rel_path, hunk)
     sb = (cb == 0) and math.max(0, (hunk.start_line or 1) - 1) or (hunk.start_line or 1)
   end
 
+  local old_ls = hunk.old_lines or {}
+  local new_ls = hunk.new_lines or {}
+  local hdr_sa, hdr_ca, hdr_sb, hdr_cb
+
+  if opts.reverse then
+    -- Direct patch turning `b` (current index) back into `a` (HEAD) for ONLY this hunk.
+    -- Anchor at `sb` (the hunk's exact line in `b`/index) so cumulative deltas from earlier hunks do not shift it.
+    hdr_ca = cb
+    hdr_cb = ca
+    hdr_sa = sb
+    if cb == 0 then
+      -- Pure delete in `b` right after line `sb`: re-insert `ca` lines at `sb + 1`
+      hdr_sb = sb + 1
+    elseif ca == 0 then
+      -- Pure add in `b` starting at `sb`: remove `cb` lines, leaving line `sb - 1`
+      hdr_sb = math.max(0, sb - 1)
+    else
+      hdr_sb = sb
+    end
+    old_ls, new_ls = new_ls, old_ls
+  else
+    -- Direct standalone patch turning `a` (current index) into `b` for ONLY this hunk.
+    hdr_sa = sa
+    hdr_ca = ca
+    hdr_cb = cb
+    if ca == 0 then
+      hdr_sb = sa + 1
+    elseif cb == 0 then
+      hdr_sb = math.max(0, sa - 1)
+    else
+      hdr_sb = sa
+    end
+  end
+
   local patch_lines = {
     "diff --git a/" .. rel_path .. " b/" .. rel_path,
     "--- a/" .. rel_path,
     "+++ b/" .. rel_path,
-    string.format("@@ -%d,%d +%d,%d @@", sa, ca, sb, cb),
+    string.format("@@ -%d,%d +%d,%d @@", hdr_sa, hdr_ca, hdr_sb, hdr_cb),
   }
-  for _, l in ipairs(hunk.old_lines or {}) do
+  for _, l in ipairs(old_ls) do
     table.insert(patch_lines, "-" .. l)
   end
-  for _, l in ipairs(hunk.new_lines or {}) do
+  for _, l in ipairs(new_ls) do
     table.insert(patch_lines, "+" .. l)
   end
   return table.concat(patch_lines, "\n") .. "\n"
@@ -2306,7 +2497,7 @@ end
 --- @param on_chosen? fun(base_ref: string)
 --- @param opts? table { prompt?: string, include_off?: boolean, on_off?: fun() }
 function M.pick_base_ref(bufnr, on_chosen, opts)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  bufnr = resolve_source_buf(bufnr)
   opts = opts or {}
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
 
@@ -2441,7 +2632,12 @@ function M.accept_hunk_at_cursor(bufnr, lnum, opts)
     local idx_hunk = M.get_hunk_at(bufnr, lnum, "index")
     if not idx_hunk then
       if not opts.silent then
-        vim.notify("SuperMarkdown: No unstaged diff hunk at cursor to stage.", vim.log.levels.INFO)
+        local staged = M.get_staged_summary(bufnr)
+        if staged and staged.hunk_count > 0 then
+          vim.notify("SuperMarkdown: Hunk is already staged in git index (press 'u' or <leader>mdu to unstage).", vim.log.levels.INFO)
+        else
+          vim.notify("SuperMarkdown: No unstaged diff hunk at cursor to stage.", vim.log.levels.INFO)
+        end
       end
       return false
     end
@@ -2538,8 +2734,8 @@ function M.unstage_hunk_at_cursor(bufnr, lnum, opts)
 
   if not target_hunk then return false end
 
-  local patch = M.build_hunk_patch(ginfo.rel_path, target_hunk)
-  local cmd = string.format("git -C %s apply --cached --reverse --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
+  local patch = M.build_hunk_patch(ginfo.rel_path, target_hunk, { reverse = true })
+  local cmd = string.format("git -C %s apply --cached --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
   local out = vim.fn.system(cmd, patch)
   if vim.v.shell_error ~= 0 then
     if not opts.silent then
