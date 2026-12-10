@@ -204,20 +204,8 @@ function M.get_block_range(bufnr, lnum, scope)
 
   -- 1. TOC scope (default): focuses the active TOC section (from current heading to next heading in the TOC)
   if scope == "toc" then
-    local all_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-    local in_fence = false
-    local headings = {}
-
-    for idx, l in ipairs(all_lines) do
-      if l:match("^%s*```") or l:match("^%s*~~~") then
-        in_fence = not in_fence
-      elseif not in_fence then
-        local hashes = l:match("^%s*(#+)%s")
-        if hashes and #hashes <= 6 then
-          table.insert(headings, { lnum = idx, level = #hashes })
-        end
-      end
-    end
+    local toc = require("super-markdown.toc")
+    local headings = toc.get_headings(bufnr)
 
     if #headings == 0 then
       return 1, total_lines, "toc_document"
@@ -244,28 +232,16 @@ function M.get_block_range(bufnr, lnum, scope)
 
   -- 2. Root scope: focuses the active root section in the TOC (from root heading to next root heading)
   if scope == "root" then
-    local all_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-    local in_fence = false
-    local headings = {}
-    local min_lvl = 6
-
-    for idx, l in ipairs(all_lines) do
-      if l:match("^%s*```") or l:match("^%s*~~~") then
-        in_fence = not in_fence
-      elseif not in_fence then
-        local hashes = l:match("^%s*(#+)%s")
-        if hashes and #hashes <= 6 then
-          local lvl = #hashes
-          table.insert(headings, { lnum = idx, level = lvl })
-          if lvl < min_lvl then
-            min_lvl = lvl
-          end
-        end
-      end
-    end
+    local toc = require("super-markdown.toc")
+    local headings = toc.get_headings(bufnr)
 
     if #headings == 0 then
       return 1, total_lines, "root_document"
+    end
+
+    local min_lvl = 6
+    for _, h in ipairs(headings) do
+      if h.level < min_lvl then min_lvl = h.level end
     end
 
     local roots = {}

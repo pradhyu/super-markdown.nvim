@@ -3,6 +3,7 @@ local M = {}
 M.RULES = {
   -- 1. Destructive commands
   {
+    hint = "rm ",
     pattern = "rm%s+%-[rf]*f[rf]*%s+",
     kind = "destructive",
     label = "Destructive recursive delete ('rm -rf')",
@@ -10,6 +11,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "drop",
     pattern = "[Dd][Rr][Oo][Pp]%s+[Tt][Aa][Bb][Ll][Ee]",
     kind = "destructive",
     label = "Destructive table drop ('DROP TABLE')",
@@ -17,6 +19,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "drop",
     pattern = "[Dd][Rr][Oo][Pp]%s+[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]",
     kind = "destructive",
     label = "Destructive database drop ('DROP DATABASE')",
@@ -24,6 +27,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "truncate",
     pattern = "[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee]%s+[%w_]+",
     kind = "destructive",
     label = "Destructive truncate operation ('TRUNCATE')",
@@ -31,6 +35,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "force",
     pattern = "git%s+push%s+.*%-%-force",
     kind = "destructive",
     label = "Destructive force push ('git push --force')",
@@ -38,6 +43,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "hard",
     pattern = "git%s+reset%s+%-%-hard",
     kind = "destructive",
     label = "Destructive hard reset ('git reset --hard')",
@@ -45,6 +51,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "-9",
     pattern = "kill%s+%-9",
     kind = "destructive",
     label = "Unconditional SIGKILL ('kill -9')",
@@ -54,6 +61,7 @@ M.RULES = {
 
   -- 2. Security sensitive
   {
+    hint = "777",
     pattern = "chmod%s+777",
     kind = "security",
     label = "Insecure broad permissions ('chmod 777')",
@@ -61,6 +69,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "password",
     pattern = "password%s*[:=]%s*['\"][^'\"]+['\"]",
     kind = "security",
     label = "Hardcoded password or secret detected",
@@ -68,6 +77,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "api_key",
     pattern = "api_key%s*[:=]%s*['\"][^'\"]+['\"]",
     kind = "security",
     label = "Hardcoded API key detected",
@@ -75,6 +85,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "secret",
     pattern = "secret%s*[:=]%s*['\"][^'\"]+['\"]",
     kind = "security",
     label = "Hardcoded secret detected",
@@ -82,6 +93,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "token",
     pattern = "token%s*[:=]%s*['\"][^'\"]+['\"]",
     kind = "security",
     label = "Hardcoded token detected",
@@ -89,6 +101,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "disable",
     pattern = "disable%s+auth",
     kind = "security",
     label = "Authentication bypass / disabled auth",
@@ -96,6 +109,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "unauthenticated",
     pattern = "unauthenticated",
     kind = "security",
     label = "Unauthenticated access vector",
@@ -103,6 +117,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "verify",
     pattern = "verify%s*=%s*[Ff]alse",
     kind = "security",
     label = "TLS certificate validation disabled ('verify=False')",
@@ -110,6 +125,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
   {
+    hint = "no-check-certificate",
     pattern = "%-%-no%-check%-certificate",
     kind = "security",
     label = "TLS validation bypass ('--no-check-certificate')",
@@ -119,6 +135,7 @@ M.RULES = {
 
   -- 3. Breaking changes & migrations
   {
+    hint = "breaking",
     pattern = "BREAKING%s+CHANGE",
     kind = "breaking",
     label = "Breaking change declared",
@@ -126,6 +143,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "breaking:",
     pattern = "BREAKING:",
     kind = "breaking",
     label = "Breaking change declared",
@@ -133,6 +151,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "backward",
     pattern = "backward%s+incompatible",
     kind = "breaking",
     label = "Backward-incompatible change",
@@ -140,6 +159,7 @@ M.RULES = {
     hl = "SuperMarkdownRiskHigh",
   },
   {
+    hint = "migration",
     pattern = "schema%s+migration",
     kind = "migration",
     label = "Database or schema migration",
@@ -147,6 +167,24 @@ M.RULES = {
     hl = "SuperMarkdownRiskSec",
   },
 }
+
+--- Fast pre-filtered matcher: lowercases line once and checks plain substring hints before Lua patterns.
+--- @param line string
+--- @return number|nil s, number|nil e, table|nil rule
+function M.match_line(line)
+  if #line < 6 then return nil, nil, nil end
+  local lower = line:lower()
+  for i = 1, #M.RULES do
+    local rule = M.RULES[i]
+    if lower:find(rule.hint, 1, true) then
+      local s, e = line:find(rule.pattern)
+      if s then
+        return s, e, rule
+      end
+    end
+  end
+  return nil, nil, nil
+end
 
 --- Render risk badges and indicators on a line
 --- @param bufnr number
@@ -158,18 +196,16 @@ M.RULES = {
 function M.render(bufnr, ns_id, lnum, line, opts)
   if opts and opts.enabled == false then return false end
 
-  for _, rule in ipairs(M.RULES) do
-    local s, e = line:find(rule.pattern)
-    if s then
-      pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, s - 1, {
-        end_col = e,
-        hl_group = rule.hl,
-        virt_text = { { "  " .. rule.badge, rule.hl } },
-        virt_text_pos = "eol",
-        priority = 106,
-      })
-      return true
-    end
+  local s, e, rule = M.match_line(line)
+  if s and rule then
+    pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, s - 1, {
+      end_col = e,
+      hl_group = rule.hl,
+      virt_text = { { "  " .. rule.badge, rule.hl } },
+      virt_text_pos = "eol",
+      priority = 106,
+    })
+    return true
   end
 
   return false
@@ -184,21 +220,18 @@ function M.find_risks(bufnr)
   local results = {}
 
   for idx, l in ipairs(lines) do
-    for _, rule in ipairs(M.RULES) do
-      local s, e = l:find(rule.pattern)
-      if s then
-        table.insert(results, {
-          lnum = idx,
-          line = l,
-          start_col = s - 1,
-          end_col = e,
-          kind = rule.kind,
-          label = rule.label,
-          badge = rule.badge,
-          hl = rule.hl,
-        })
-        break
-      end
+    local s, e, rule = M.match_line(l)
+    if s and rule then
+      table.insert(results, {
+        lnum = idx,
+        line = l,
+        start_col = s - 1,
+        end_col = e,
+        kind = rule.kind,
+        label = rule.label,
+        badge = rule.badge,
+        hl = rule.hl,
+      })
     end
   end
 

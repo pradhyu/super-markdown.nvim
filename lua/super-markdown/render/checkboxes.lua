@@ -1,9 +1,24 @@
 local M = {}
 
-local BULLET_ICONS = { "• ", "◦ ", "▪ ", "▫ " }
+local cb_glyph_cache = {}
+local function is_single_glyph(glyph)
+  local c = cb_glyph_cache[glyph]
+  if c ~= nil then return c end
+  local ok = vim.fn.strchars(glyph) == 1 and vim.fn.strdisplaywidth(glyph) <= 2
+  cb_glyph_cache[glyph] = ok
+  return ok
+end
 
 function M.render(bufnr, ns_id, lnum, line, opts)
   if not opts or not opts.enabled then return false end
+
+  -- Fast O(1) first-non-space-byte gate
+  local len = #line
+  if len < 5 then return false end
+  local fi = 1
+  while fi <= len and (line:byte(fi) == 32 or line:byte(fi) == 9) do fi = fi + 1 end
+  local fb = line:byte(fi)
+  if fb ~= 45 and fb ~= 42 and fb ~= 43 then return false end
 
   -- 1. Task Checkbox: ^(%s*)([%-%*%+]%s+)%[([ xX%-%/%!%?])%](.*)$
   -- Only valid checkbox markers followed by whitespace or end-of-line (never links like `- [A](url)` or `- [1] Item`).
@@ -42,7 +57,7 @@ function M.render(bufnr, ns_id, lnum, line, opts)
     local end_col = #indent + #bullet_part + 3 -- conceal "- [x]" cleanly
     local cb_glyph = (icon_info.icon or "󰄱"):gsub("%s+$", "")
 
-    if vim.fn.strchars(cb_glyph) == 1 and vim.fn.strdisplaywidth(cb_glyph) <= 2 then
+    if is_single_glyph(cb_glyph) then
       pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, start_col, {
         end_col = end_col,
         conceal = cb_glyph,

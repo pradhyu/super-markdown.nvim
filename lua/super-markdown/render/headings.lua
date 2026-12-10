@@ -1,6 +1,6 @@
 local M = {}
 
-function M.render(bufnr, ns_id, lnum, line, opts, sec_info)
+function M.render(bufnr, ns_id, lnum, line, opts, sec_info, win_w)
   if not opts or not opts.enabled then return end
 
   -- Match heading: ^(#+)%s+(.*)$
@@ -14,8 +14,10 @@ function M.render(bufnr, ns_id, lnum, line, opts, sec_info)
   local style = opts.style or "editorial"
   local is_editorial = (style ~= "minimal")
 
-  local win = vim.fn.bufwinid(bufnr)
-  local win_w = (win and win ~= -1 and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_width(win) or 80
+  if not win_w or win_w <= 0 then
+    local win = vim.fn.bufwinid(bufnr)
+    win_w = (win and win ~= -1 and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_width(win) or 80
+  end
   local rule_w = math.max(36, math.min(win_w - 6, 88))
 
   local virt_chunks = {}

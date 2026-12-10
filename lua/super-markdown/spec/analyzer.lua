@@ -179,6 +179,9 @@ function M.parse_metadata(lines)
             meta.target_release = clean_v
           end
         end
+      elseif meta.title then
+        -- Past line 25 and outside frontmatter with title already found: stop scanning
+        break
       end
     end
   end
@@ -330,6 +333,19 @@ function M.analyze(bufnr)
         }
         table.insert(sections, current_section)
         in_table = false
+        -- Also count BDD Scenario headings (e.g. `### Scenario: ...`)
+        if h_title:match("^[Ss]cenario") or h_title:match("^[Aa]cceptance%s+[Cc]riteria") then
+          current_section.counts.scenarios = (current_section.counts.scenarios or 0) + 1
+          totals.scenarios = totals.scenarios + 1
+          table.insert(all_items, {
+            kind = "bdd",
+            icon = "󰄵 ",
+            lnum = lnum,
+            text = vim.trim(line),
+            section = current_section.title,
+            bufnr = bufnr,
+          })
+        end
       else
         local sec = ensure_root_section()
 
@@ -352,13 +368,16 @@ function M.analyze(bufnr)
           in_table = false
         end
 
-        -- 3. Checkboxes
-        local cb_state, cb_text = line:match("^%s*[%-%*%+]%s+%[(.)%]%s*(.*)$")
-        if not cb_state then
-          cb_state, cb_text = line:match("^%s*%d+%.%s+%[(.)%]%s*(.*)$")
+        -- 3. Checkboxes (only valid [ xX-/!?] markers followed by whitespace or EOL)
+        local cb_state, cb_after
+        if line:find("[", 1, true) then
+          cb_state, cb_after = line:match("^%s*[%-%*%+]%s+%[([ xX%-%/%!%?])%](.*)$")
+          if not cb_state then
+            cb_state, cb_after = line:match("^%s*%d+%.%s+%[([ xX%-%/%!%?])%](.*)$")
+          end
         end
-        if cb_state then
-          cb_text = vim.trim(cb_text or "")
+        if cb_state and (cb_after == "" or cb_after:match("^%s") ~= nil) then
+          local cb_text = vim.trim(cb_after or "")
           if cb_state == "x" or cb_state == "X" then
             sec.counts.checked = sec.counts.checked + 1
             sec.counts.total_tasks = sec.counts.total_tasks + 1
@@ -491,27 +510,27 @@ function M.analyze(bufnr)
         end
 
         if line ~= "" then
-          -- 4b. Critical Risks Detection
-          if ok_r and risks_mod.RULES then
-            for _, rule in ipairs(risks_mod.RULES) do
-              if line:find(rule.pattern) then
-                sec.counts.risks = (sec.counts.risks or 0) + 1
-                totals.risks = totals.risks + 1
-                table.insert(all_items, {
-                  kind = "risk",
-                  icon = "󰳦 ",
-                  lnum = lnum,
-                  text = string.format("%s: %s", rule.label, vim.trim(line)),
-                  section = sec.title,
-                  bufnr = bufnr,
-                })
-                break
-              end
+          -- 4b. Critical Risks Detection (fast pre-filtered matcher)
+          if ok_r and risks_mod.match_line then
+            local rs, _, rule = risks_mod.match_line(line)
+            if rs and rule then
+              sec.counts.risks = (sec.counts.risks or 0) + 1
+              totals.risks = totals.risks + 1
+              table.insert(all_items, {
+                kind = "risk",
+                icon = "󰳦 ",
+                lnum = lnum,
+                text = string.format("%s: %s", rule.label, vim.trim(line)),
+                section = sec.title,
+                bufnr = bufnr,
+              })
             end
           end
 
           -- 4c. Acceptance Criteria & BDD Scenarios (Given/When/Then, AC-*)
-          if line:match("^%s*[Ss]cenario") or line:match("%f[%a]AC%-%d+") then
+          if (line:find("cenario", 1, true) and line:match("^%s*[Ss]cenario"))
+            or (line:find("cceptance", 1, true) and line:match("^%s*[Aa]cceptance%s+[Cc]riteria%s*:"))
+            or (line:find("AC-", 1, true) and line:match("%f[%a]AC%-%d+")) then
             sec.counts.scenarios = (sec.counts.scenarios or 0) + 1
             totals.scenarios = totals.scenarios + 1
             table.insert(all_items, {
@@ -524,30 +543,28 @@ function M.analyze(bufnr)
             })
           end
 
-          -- 4d. AI Boilerplate & Fluff
-          if ok_f and fluff_mod.PATTERNS then
-            for _, rule in ipairs(fluff_mod.PATTERNS) do
-              if line:find(rule.pattern) then
-                sec.counts.fluff = (sec.counts.fluff or 0) + 1
-                totals.fluff = totals.fluff + 1
-                table.insert(all_items, {
-                  kind = "fluff",
-                  icon = "󰚩 ",
-                  lnum = lnum,
-                  text = string.format("%s: %s", rule.label, vim.trim(line)),
-                  section = sec.title,
-                  bufnr = bufnr,
-                })
-                break
-              end
+          -- 4d. AI Boilerplate & Fluff (fast pre-filtered matcher)
+          if ok_f and fluff_mod.match_line then
+            local fs, _, rule = fluff_mod.match_line(line)
+            if fs and rule then
+              sec.counts.fluff = (sec.counts.fluff or 0) + 1
+              totals.fluff = totals.fluff + 1
+              table.insert(all_items, {
+                kind = "fluff",
+                icon = "󰚩 ",
+                lnum = lnum,
+                text = string.format("%s: %s", rule.label, vim.trim(line)),
+                section = sec.title,
+                bufnr = bufnr,
+              })
             end
           end
 
-          -- 5. Requirement IDs (e.g. REQ-01, FR-101, NFR-02, SEC-01)
+          -- 5. Requirement IDs (e.g. REQ-01, FR-101, NFR-02, SEC-01, TC-01, UC-01, API-01)
           if line:find("-", 1, true) then
             for req_id in line:gmatch("%f[%w]([A-Z][A-Z0-9]?[A-Z0-9]?%-%d+)%f[%W]") do
               local prefix = req_id:match("^([A-Z]+)%-")
-              if prefix == "REQ" or prefix == "FR" or prefix == "NFR" or prefix == "SEC" or prefix == "API" or prefix == "UC" then
+              if prefix == "REQ" or prefix == "FR" or prefix == "NFR" or prefix == "SEC" or prefix == "TC" or prefix == "API" or prefix == "UC" then
                 local entry = {
                   id = req_id,
                   lnum = lnum,
@@ -634,8 +651,10 @@ function M.analyze(bufnr)
 
   -- Compute hierarchical rollup counts so parent headings (e.g., H1/H2) reflect child subheadings
   for i, sec in ipairs(sections) do
-    local rollup = vim.deepcopy(sec.counts)
-    local rollup_refs = vim.deepcopy(sec.refs)
+    local rollup = {}
+    for k, v in pairs(sec.counts) do rollup[k] = v end
+    local rollup_refs = {}
+    for _, r in ipairs(sec.refs) do table.insert(rollup_refs, r) end
     local sub_end = sec.end_lnum
     for j = i + 1, #sections do
       if sections[j].level > sec.level then

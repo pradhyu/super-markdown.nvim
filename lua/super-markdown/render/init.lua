@@ -144,13 +144,19 @@ function M.suppress_conflicting_renderers(bufnr)
     pcall(mv.commands.detach, bufnr)
   end
 
-  local ok_ns, namespaces = pcall(vim.api.nvim_get_namespaces)
-  if ok_ns and type(namespaces) == "table" then
-    for name, id in pairs(namespaces) do
-      local lname = type(name) == "string" and name:lower() or ""
-      if lname:find("render.markdown", 1, true) or lname:find("render-markdown", 1, true) or lname:find("markview", 1, true) then
-        pcall(vim.api.nvim_buf_clear_namespace, bufnr, id, 0, -1)
+  -- Only sweep namespaces when a conflicting renderer is loaded or on first pass for this buffer
+  if rm ~= nil or mv ~= nil or not (buf_states[bufnr] and buf_states[bufnr].conflict_swept) then
+    local ok_ns, namespaces = pcall(vim.api.nvim_get_namespaces)
+    if ok_ns and type(namespaces) == "table" then
+      for name, id in pairs(namespaces) do
+        local lname = type(name) == "string" and name:lower() or ""
+        if lname:find("render.markdown", 1, true) or lname:find("render-markdown", 1, true) or lname:find("markview", 1, true) then
+          pcall(vim.api.nvim_buf_clear_namespace, bufnr, id, 0, -1)
+        end
       end
+    end
+    if buf_states[bufnr] then
+      buf_states[bufnr].conflict_swept = true
     end
   end
 end
@@ -194,11 +200,13 @@ function M.render(bufnr, force)
   end
   buf_states[bufnr].last_render_key = render_key
 
-  -- Apply buffer window display settings
+  -- Apply buffer window display settings and cache window width once for headings/dividers
   local win = vim.fn.bufwinid(bufnr)
-  if win and win ~= -1 then
+  local win_w = 80
+  if win and win ~= -1 and vim.api.nvim_win_is_valid(win) then
     pcall(vim.api.nvim_set_option_value, "conceallevel", r_opts.conceallevel or 2, { win = win })
     pcall(vim.api.nvim_set_option_value, "concealcursor", r_opts.concealcursor or "nc", { win = win })
+    win_w = vim.api.nvim_win_get_width(win)
   end
 
   -- Clear previous decorations (both render and standalone mermaid namespaces)
@@ -275,7 +283,7 @@ function M.render(bufnr, force)
       else
         -- 3. Headings (with spec progress & traceability badges)
         if line:byte(1) == 35 then -- '#'
-          headings.render(bufnr, NS_ID, lnum, line, r_opts.headings, sec_by_lnum[lnum + 1])
+          headings.render(bufnr, NS_ID, lnum, line, r_opts.headings, sec_by_lnum[lnum + 1], win_w)
         end
 
         -- 4. Checkboxes & Tasks
@@ -292,7 +300,7 @@ function M.render(bufnr, force)
         end
 
         -- 7. Dividers
-        divider.render(bufnr, NS_ID, lnum, line, r_opts.dividers)
+        divider.render(bufnr, NS_ID, lnum, line, r_opts.dividers, win_w)
 
         -- 8. Links
         if line:find("[", 1, true) or line:find("http", 1, true) then

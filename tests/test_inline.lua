@@ -466,6 +466,71 @@ cb_tool.toggle(false)
 local toggled_num = vim.api.nvim_buf_get_lines(pp_buf, 1, 2, false)[1]
 assert_true(toggled_num == "- [ ] [1] numbered item", "Checkbox toggle does not overwrite [1] citation (got " .. tostring(toggled_num) .. ")")
 
+-- 9. Review Visual Cues Verification (Spec Status, Traceability, BDD, Risks, Fluff, Analyzer)
+log("\n--- Test 9: Review Visual Cues End-to-End Verification ---")
+local rev_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(rev_buf, 0, -1, false, {
+  "# Review Cue Spec",
+  "> **Document Status**: `REVIEW`",
+  "## 1. Requirements & Traceability",
+  "- `@impl: lua/super-markdown/init.lua:1` and `@test: tests/run_all.lua:1`",
+  "- **TC-01** & **API-02**: Validate contract",
+  "- [x](https://example.com/x) link must NOT count as task",
+  "- [x] Real completed task",
+  "## 2. Scenarios & Risks",
+  "### Scenario: Duplicate charge prevention",
+  "Acceptance Criteria: Return cached response",
+  "- Given an active customer",
+  "- Then charge once for AC-01",
+  "- Never run `rm -rf /data` during deploy",
+  "- Certainly! It is important to note this works.",
+})
+vim.api.nvim_win_set_buf(0, rev_buf)
+local analyzer = require("super-markdown.spec.analyzer")
+analyzer.clear_cache(rev_buf)
+render_mod.render(rev_buf, true)
+
+local rev_ns = render_mod.get_namespace()
+local function line_eol(buf, l1)
+  local txt = ""
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, rev_ns, { l1 - 1, 0 }, { l1 - 1, -1 }, { details = true })) do
+    if m[4].virt_text and m[4].virt_text_pos == "eol" then
+      for _, vt in ipairs(m[4].virt_text) do txt = txt .. vt[1] end
+    end
+  end
+  return txt
+end
+
+local st_eol = line_eol(rev_buf, 2)
+assert_true(st_eol:find("<leader>mSd", 1, true) ~= nil, "Document Status badge advertises configured <leader>mSd keymap (got " .. st_eol .. ")")
+
+local ref_eol = line_eol(rev_buf, 4)
+local _, linked_cnt = ref_eol:gsub("linked", "")
+assert_true(linked_cnt == 2, "Multiple @impl/@test tags on one line both show linked badges (got " .. ref_eol .. ")")
+
+local req_marks = vim.api.nvim_buf_get_extmarks(rev_buf, rev_ns, { 4, 0 }, { 4, -1 }, { details = true })
+local req_hl_cnt = 0
+for _, m in ipairs(req_marks) do
+  if m[4].hl_group == "SuperMarkdownSpecReqId" then req_hl_cnt = req_hl_cnt + 1 end
+end
+assert_true(req_hl_cnt == 2, "Both TC-01 and API-02 receive SuperMarkdownSpecReqId highlight")
+
+local an = analyzer.analyze(rev_buf)
+assert_true(an.totals.total_tasks == 1 and an.totals.checked == 1, "Analyzer does NOT count `- [x](url)` link as a task (total=" .. tostring(an.totals.total_tasks) .. ")")
+assert_true(an.totals.scenarios >= 3, "Analyzer counts ### Scenario heading, Acceptance Criteria, and AC-01 (" .. tostring(an.totals.scenarios) .. ")")
+assert_true(an.totals.risks == 1, "Fast risk matcher detects rm -rf (" .. tostring(an.totals.risks) .. ")")
+assert_true(an.totals.fluff == 1, "Fast fluff matcher detects AI boilerplate (" .. tostring(an.totals.fluff) .. ")")
+
+local scen_scr = read_screen_line(rev_buf, 9, 90)
+assert_true(scen_scr:find("Scenario:  ", 1, true) == nil, "Scenario: heading does not have double space (" .. scen_scr .. ")")
+local ac_scr = read_screen_line(rev_buf, 10, 90)
+assert_true(ac_scr:find("Criteria:  ", 1, true) == nil, "Acceptance Criteria: line does not have double space (" .. ac_scr .. ")")
+
+local risk_eol = line_eol(rev_buf, 13)
+assert_true(risk_eol:find("DESTRUCTIVE OP", 1, true) ~= nil, "Risk radar renders DESTRUCTIVE OP badge")
+local fluff_eol = line_eol(rev_buf, 14)
+assert_true(fluff_eol:find("AI Fluff", 1, true) ~= nil, "Fluff radar renders AI Fluff badge")
+
 log(string.format("\n=== Inline Test Results: %d Passed, %d Failed ===", passed, failed))
 if failed > 0 then
   vim.cmd("cquit 1")
