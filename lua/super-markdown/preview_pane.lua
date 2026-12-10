@@ -1131,8 +1131,8 @@ function M.compile_document(bufnr, win_width)
       i = i + 1
 
     -- 6. Task Checkboxes (- [ ] / - [x] / - [/] / - [!] / - [?])
-    elseif line:match("^(%s*[%-%*%+]%s+)%[([%s%w%-%/%!%?])%](.*)$") then
-      local l_indent, mark, rest = line:match("^(%s*)[%-%*%+]%s+%[([%s%w%-%/%!%?])%](.*)$")
+    elseif line:match("^%s*[%-%*%+]%s+%[[ xX%-%/%!%?]%]%s") or line:match("^%s*[%-%*%+]%s+%[[ xX%-%/%!%?]%]$") then
+      local l_indent, mark, rest = line:match("^(%s*)[%-%*%+]%s+%[([ xX%-%/%!%?])%](.*)$")
       local cb_icons = (r_opts.checkboxes and r_opts.checkboxes.icons) or {}
       local m = mark:lower()
       local info = cb_icons.unchecked or { icon = "󰄱 ", hl = "SuperMarkdownCheckboxUnchecked" }

@@ -267,3 +267,85 @@ Vectors are quantized using product quantization (PQ8) with AVX-512 distance cal
 - Vector dimensions: 1536 floating-point values
 - Sub-vector quantization: 8 dimensions per codebook
 - Memory alignment: 64-byte boundaries for zero-penalty SIMD cacheline loading
+
+---
+
+## 8. Extensive Bullet & List Inline Rendering Showcase
+
+This section exercises every unordered bullet, ordered list, checkbox, inline formatting, link, BDD step, and divider edge case to verify that **zero leading characters are ever eaten** in inline rendering.
+
+### 8.1 Bullet Markers, Deep Nesting & Edge Cases
+
+- Standard dash bullet item
+* Standard asterisk bullet item
++ Standard plus bullet item
+  - Level 2 nested bullet (2-space indent)
+    - Level 3 nested bullet (4-space indent)
+      - Level 4 nested bullet (6-space indent)
+        - Level 5 nested bullet wrapping icon cycle (8-space indent)
+-  Double space after dash marker
+-   Triple space after dash marker
+- a
+- ab
+- abc
+- 🚀 Rocket launch at bullet start
+- 日本語テスト multibyte bullet start
+- élan vital accented bullet start
+- - Leading dash inside bullet text
+- -- Double dash inside bullet text
+- * Leading asterisk inside bullet text
+- + Leading plus inside bullet text
+- > Leading greater-than inside bullet text
+- # Leading hash inside bullet text
+- | Leading pipe inside bullet text
+
+### 8.2 Key-Value Contrast & Inline Formatting at Bullet Start
+
+- **Key**: Standard bold key-value item
+- **Key** - Dash-separated bold key-value item
+- **Key** : Spaced-colon bold key-value item
+- **Key:** Colon inside bold markers
+- **A**: Single-character bold key
+- **AB**: Two-character bold key
+- **Bold lead-in** followed by regular prose
+- *Italic start* followed by regular prose
+- _Underscore italic_ followed by regular prose
+- __Double underscore bold__ followed by regular prose
+- ~~Strikethrough start~~ followed by regular prose
+- `inline_code` at bullet start
+- ``double `backtick` code`` at bullet start
+- `[literal_link](https://example.com)` preserved inside inline code
+  - **Nested Key**: Nested key-value item with indent guide
+    - **Deep Key** - Deep nested key-value item
+
+### 8.3 Links, Single-Character Brackets & Nested Checkboxes
+
+- [Official Neovim](https://neovim.io) link right after bullet
+- [A](https://example.com/a) single-letter link must not be treated as a checkbox
+- [x](https://example.com/x) link labeled x must not be treated as a checkbox
+- [1] Numbered bracket citation must not be eaten as a checkbox
+- [a] Lettered bracket option must not be eaten as a checkbox
+- [foo] Multi-character bracket tag must remain intact
+- [ ] Top-level unchecked task
+  - [x] Nested completed task with indent guide
+    - [/] Deep nested in-progress task
+      - [!] Deep nested urgent blocker
+      - [?] Deep nested open question
+      - [-] Deep nested canceled task
+
+### 8.4 Ordered Lists, BDD Steps & Horizontal Rules
+
+1. First ordered item
+2. **Ordered Key**: Key-value contrast inside ordered list
+  1. Nested ordered sub-item (2-space indent)
+    1. Deep nested ordered sub-item (4-space indent)
+10. Double-digit ordered list item
+- Given a markdown buffer with inline rendering enabled
+- When bullets contain bold, code, links, or nested hierarchy
+- Then every character of every bullet renders intact
+- And no leading characters are ever eaten
+- But spaced horizontal rules still render as dividers
+
+- - -
+
+* * *

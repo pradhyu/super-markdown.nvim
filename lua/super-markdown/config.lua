@@ -9,6 +9,7 @@ M.defaults = {
   render = {
     enabled = true,
     auto_render = true, -- automatically re-render on TextChanged/TextChangedI in edit mode (false = render on save/manual)
+    disable_conflicting_renderers = true, -- suppress render-markdown.nvim / markview.nvim on managed buffers to prevent overlay collisions
     conceallevel = 2,
     concealcursor = "nc", -- "nc" keeps rendered UI clean while navigating in normal mode, and reveals raw markdown in insert/visual mode
     headings = {

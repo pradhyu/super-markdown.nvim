@@ -119,10 +119,48 @@ function M.clear(bufnr)
   end
 end
 
+--- Suppress conflicting inline markdown renderers (render-markdown.nvim, markview.nvim)
+--- on managed buffers so overlay extmarks from another renderer cannot eat text after concealed bullets.
+function M.suppress_conflicting_renderers(bufnr)
+  local r_opts = (config.options and config.options.render) or {}
+  if r_opts.disable_conflicting_renderers == false then
+    return
+  end
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
+    return
+  end
+
+  local rm = package.loaded["render-markdown"]
+  if type(rm) == "table" then
+    if type(rm.buf_disable) == "function" then
+      pcall(vim.api.nvim_buf_call, bufnr, function()
+        pcall(rm.buf_disable)
+      end)
+    end
+  end
+
+  local mv = package.loaded["markview"]
+  if type(mv) == "table" and type(mv.commands) == "table" and type(mv.commands.detach) == "function" then
+    pcall(mv.commands.detach, bufnr)
+  end
+
+  local ok_ns, namespaces = pcall(vim.api.nvim_get_namespaces)
+  if ok_ns and type(namespaces) == "table" then
+    for name, id in pairs(namespaces) do
+      local lname = type(name) == "string" and name:lower() or ""
+      if lname:find("render.markdown", 1, true) or lname:find("render-markdown", 1, true) or lname:find("markview", 1, true) then
+        pcall(vim.api.nvim_buf_clear_namespace, bufnr, id, 0, -1)
+      end
+    end
+  end
+end
+
 function M.render(bufnr, force)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   if not M.is_enabled(bufnr) then return end
+
+  M.suppress_conflicting_renderers(bufnr)
 
   local r_opts = (config.options and config.options.render) or {}
   local m_opts = (config.options and config.options.mermaid) or {}

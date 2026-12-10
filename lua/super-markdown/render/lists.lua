@@ -2,46 +2,102 @@ local M = {}
 
 local BULLET_ICONS = { "● ", "○ ", "▪ ", "▫ " }
 
+local function is_horizontal_rule(line)
+  return line:match("^%s*%-%s*%-%s*%-[%s%-]*$") ~= nil
+    or line:match("^%s*%*%s*%*%s*%*[%s%*]*$") ~= nil
+    or line:match("^%s*_%s*_%s*_[%s_]*$") ~= nil
+end
+
+local function is_checkbox_rest(rest)
+  if not rest then return false end
+  local mark, after = rest:match("^%[([ xX%-%/%!%?])%](.*)$")
+  return mark ~= nil and (after == "" or after:match("^%s") ~= nil)
+end
+
+local function compute_depth(indent)
+  local expanded = indent:gsub("\t", "  ")
+  return math.floor(#expanded / 2)
+end
+
+local function render_indent_guides(bufnr, ns_id, lnum, indent, opts)
+  if #indent >= 2 and opts.indent_guides ~= false then
+    for i = 0, #indent - 2, 2 do
+      -- Only replace ASCII space bytes so tabs never collapse
+      if indent:byte(i + 1) == 32 then
+        pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, i, {
+          end_col = i + 1,
+          conceal = "│",
+          hl_group = "SuperMarkdownIndentGuide",
+          priority = 105,
+        })
+      end
+    end
+  end
+end
+
 --- Renders list hierarchy, bullets, ordered list numbering, indent guides, and key-value bold markers
 function M.render(bufnr, ns_id, lnum, line, opts)
   if not opts or opts.enabled == false then return false end
+
+  -- Skip horizontal rules like "- - -" or "* * *" (handled by divider.lua)
+  if is_horizontal_rule(line) then return false end
 
   -- 1. Check if line is an unordered list item: ^(%s*)([%-%*%+])(%s+)(.*)$
   local u_indent, u_bullet, u_space, u_rest = line:match("^(%s*)([%-%*%+])(%s+)(.*)$")
   if u_indent and u_bullet and u_space then
     -- Check if it's a checkbox task (let checkboxes.lua handle task checkboxes)
-    if u_rest:match("^%[[%s%w%-%/%!%?]%]") then
+    if is_checkbox_rest(u_rest) then
       return false
     end
 
-    local depth = math.floor(#u_indent / 2)
+    local depth = compute_depth(u_indent)
     local bullet_idx = (depth % #BULLET_ICONS) + 1
     local bullet_char = (opts.bullets and opts.bullets[bullet_idx]) or BULLET_ICONS[bullet_idx]
     local bullet_hl = (depth == 0) and "SuperMarkdownListBullet" or "SuperMarkdownListBulletSub"
 
     -- Render indent guides for nested items
-    if #u_indent >= 2 and opts.indent_guides ~= false then
-      for i = 0, #u_indent - 2, 2 do
-        pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, i, {
-          end_col = i + 1,
-          conceal = "",
-          virt_text = { { "│", "SuperMarkdownIndentGuide" } },
-          virt_text_pos = "inline",
-          priority = 90,
-        })
-      end
-    end
+    render_indent_guides(bufnr, ns_id, lnum, u_indent, opts)
 
-    -- Conceal raw bullet marker (- / * / +) and replace with clean bullet icon
+    -- Replace raw bullet marker (- / * / +) with clean bullet icon.
+    -- Prefer 1:1 single-cell conceal on the marker byte (leaving the trailing space intact)
+    -- so column geometry is preserved, adjacent inline syntax / external overlays cannot eat
+    -- the first two characters of bullet text, and raw markdown reveals cleanly in insert mode.
     local b_start = #u_indent
     local b_end = b_start + #u_bullet + #u_space
-    pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, b_start, {
-      end_col = b_end,
-      conceal = "",
-      virt_text = { { bullet_char, bullet_hl } },
-      virt_text_pos = "inline",
-      priority = 95,
-    })
+    local bullet_glyph = bullet_char:gsub("%s+$", "")
+
+    if vim.fn.strchars(bullet_glyph) == 1 and vim.fn.strdisplaywidth(bullet_glyph) == 1 then
+      pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, b_start, {
+        end_col = b_start + #u_bullet,
+        conceal = bullet_glyph,
+        hl_group = bullet_hl,
+        priority = 110,
+      })
+
+      if u_space:byte(1) == 9 then
+        -- Normalize tab immediately following bullet marker to a single space
+        pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, b_start + #u_bullet, {
+          end_col = b_end,
+          conceal = " ",
+          priority = 110,
+        })
+      elseif #u_space > 1 then
+        -- Preserve the first space at b_start + 1 and conceal any extra spaces
+        pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, b_start + #u_bullet + 1, {
+          end_col = b_end,
+          conceal = "",
+          priority = 110,
+        })
+      end
+    else
+      pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, b_start, {
+        end_col = b_end,
+        conceal = "",
+        virt_text = { { bullet_char, bullet_hl } },
+        virt_text_pos = "inline",
+        priority = 110,
+      })
+    end
 
     -- Check for Key-Value bullet pattern: - **Key**: Value or - **Key** - Value
     if opts.key_contrast ~= false and u_rest then
@@ -54,17 +110,7 @@ function M.render(bufnr, ns_id, lnum, line, opts)
   local o_indent, o_num, o_space, o_rest = line:match("^(%s*)(%d+%.)(%s+)(.*)$")
   if o_indent and o_num and o_space then
     -- Render indent guides for nested items
-    if #o_indent >= 2 and opts.indent_guides ~= false then
-      for i = 0, #o_indent - 2, 2 do
-        pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, lnum, i, {
-          end_col = i + 1,
-          conceal = "",
-          virt_text = { { "│", "SuperMarkdownIndentGuide" } },
-          virt_text_pos = "inline",
-          priority = 90,
-        })
-      end
-    end
+    render_indent_guides(bufnr, ns_id, lnum, o_indent, opts)
 
     local num_start = #o_indent
     local num_end = num_start + #o_num

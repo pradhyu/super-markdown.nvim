@@ -16,9 +16,9 @@ function M.toggle(cycle)
 
   if not line then return end
 
-  -- Match: ^(%s*[%-%*%+]%s+)%[([%s%w%-%/%!%?])%](.*)$
-  local prefix, mark, rest = line:match("^(%s*[%-%*%+]%s+)%[([%s%w%-%/%!%?])%](.*)$")
-  if prefix and mark then
+  -- Match only valid task checkbox markers followed by whitespace or end-of-line
+  local prefix, mark, rest = line:match("^(%s*[%-%*%+]%s+)%[([ xX%-%/%!%?])%](.*)$")
+  if prefix and mark and (rest == "" or rest:match("^%s") ~= nil) then
     local new_mark = "x"
     if cycle then
       new_mark = cycle_order[mark] or " "
