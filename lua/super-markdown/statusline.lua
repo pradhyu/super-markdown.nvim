@@ -5,6 +5,12 @@ local M = {}
 
 local cache = {} -- bufnr -> { text = string, last_change = number }
 
+function M.cleanup_buffer(bufnr)
+  if bufnr then
+    cache[bufnr] = nil
+  end
+end
+
 --- Get formatted statusline / winbar string for active markdown spec buffer
 --- @param bufnr? number
 --- @return string
@@ -21,8 +27,9 @@ function M.get_status(bufnr)
   local ok_df, diff_mod = pcall(require, "super-markdown.spec.diff")
   local diff_on = (ok_df and diff_mod.is_enabled and diff_mod.is_enabled(bufnr)) or false
   local base_ref = (ok_df and diff_mod.get_base_mode and diff_mod.get_base_mode(bufnr)) or ""
+  local diff_gen = (ok_df and diff_mod.get_cache_generation and diff_mod.get_cache_generation()) or 0
   local cached = cache[bufnr]
-  if cached and cached.tick == tick and cached.skim == skim.is_enabled(bufnr) and cached.diff_on == diff_on and cached.base_ref == base_ref then
+  if cached and cached.tick == tick and cached.skim == skim.is_enabled(bufnr) and cached.diff_on == diff_on and cached.base_ref == base_ref and cached.diff_gen == diff_gen then
     return cached.text
   end
 
@@ -53,8 +60,9 @@ function M.get_status(bufnr)
   end
 
   if diff_on and ok_df and diff_mod.compute_diff then
-    local hunks = diff_mod.compute_diff(bufnr, base_ref) or {}
-    local staged = diff_mod.get_staged_summary and diff_mod.get_staged_summary(bufnr) or nil
+    local is_interactive = #vim.api.nvim_list_uis() > 0
+    local hunks = diff_mod.compute_diff(bufnr, base_ref, { non_blocking = is_interactive }) or {}
+    local staged = diff_mod.get_staged_summary and diff_mod.get_staged_summary(bufnr, { non_blocking = is_interactive }) or nil
     local base_lbl = (base_ref == "index") and "Idx" or base_ref
     if staged and staged.hunk_count > 0 and base_ref == "index" then
       table.insert(parts, string.format("󰜥 %s:%d/%d", base_lbl, #hunks, #hunks + staged.hunk_count))
@@ -73,6 +81,7 @@ function M.get_status(bufnr)
     skim = skim.is_enabled(bufnr),
     diff_on = diff_on,
     base_ref = base_ref,
+    diff_gen = diff_gen,
     text = result,
   }
 

@@ -745,34 +745,45 @@ local function url_decode(str)
   end))
 end
 
+local cached_state_key = nil
+local cached_state_json = nil
+
 local function get_state_payload()
   local bufnr = active_buf
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
     bufnr = vim.api.nvim_get_current_buf()
   end
 
+  local tick = (bufnr and vim.api.nvim_buf_is_valid(bufnr)) and vim.api.nvim_buf_get_changedtick(bufnr) or 0
+  local theme = vim.o.background == "light" and "light" or "dark"
+  local ok_diff, spec_diff = pcall(require, "super-markdown.spec.diff")
+  local diff_base = (ok_diff and bufnr and vim.api.nvim_buf_is_valid(bufnr) and spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or "HEAD"
+  local diff_gen = (ok_diff and spec_diff.get_cache_generation and spec_diff.get_cache_generation()) or 0
+
+  -- Fast-path: 700ms browser polls return cached JSON in O(1) when buffer/cursor/diff/theme haven't changed
+  local state_key = string.format("%d:%d:%d:%d:%s:%d:%s", bufnr or 0, active_version or 0, tick, active_cursor_line or 1, diff_base, diff_gen, theme)
+  if cached_state_json and cached_state_key == state_key then
+    return cached_state_json
+  end
+
   local lines = {}
   local filename = "Untitled.md"
-  local tick = 0
   if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
     lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
     local name = vim.api.nvim_buf_get_name(bufnr)
     if name ~= "" then
       filename = vim.fs.basename(name)
     end
-    tick = vim.api.nvim_buf_get_changedtick(bufnr)
   end
 
   -- Include git diff summary, active base ref, branches, and changed section titles
   local diff_stats = { added = 0, modified = 0, deleted = 0 }
   local diff_hunks = {}
-  local diff_base = "HEAD"
   local diff_branches = { "HEAD", "index", "merge-base", "checkpoint" }
   local changed_sections = {}
-  local ok_diff, spec_diff = pcall(require, "super-markdown.spec.diff")
+  local is_interactive = #vim.api.nvim_list_uis() > 0
   if ok_diff and bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-    diff_base = (spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or "HEAD"
-    local hunks, stats = spec_diff.compute_diff(bufnr, diff_base)
+    local hunks, stats = spec_diff.compute_diff(bufnr, diff_base, { non_blocking = is_interactive })
     diff_stats = stats or diff_stats
     for _, h in ipairs(hunks or {}) do
       table.insert(diff_hunks, {
@@ -785,7 +796,7 @@ local function get_state_payload()
     end
     if spec_diff.list_git_branches then
       local seen = { HEAD = true, index = true, ["merge-base"] = true, checkpoint = true }
-      for _, br in ipairs(spec_diff.list_git_branches(bufnr) or {}) do
+      for _, br in ipairs(spec_diff.list_git_branches(bufnr, { non_blocking = is_interactive }) or {}) do
         if not seen[br] then
           seen[br] = true
           table.insert(diff_branches, br)
@@ -812,8 +823,7 @@ local function get_state_payload()
     end
   end
 
-  local theme = vim.o.background == "light" and "light" or "dark"
-  return vim.fn.json_encode({
+  local encoded = vim.json.encode({
     version = active_version,
     tick = tick,
     filename = filename,
@@ -827,6 +837,9 @@ local function get_state_payload()
     diff_hunks = diff_hunks,
     changed_sections = changed_sections,
   })
+  cached_state_key = state_key
+  cached_state_json = encoded
+  return encoded
 end
 
 --- Build the standalone HTML page with Mermaid.js + Marked + Color Syntax Highlighting + Spec Callouts + Branch Diff Focus

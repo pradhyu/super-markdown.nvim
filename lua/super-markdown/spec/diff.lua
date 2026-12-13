@@ -8,9 +8,134 @@ local NS_DIFF = vim.api.nvim_create_namespace("super_markdown_spec_diff")
 local DIFF_AUGROUP = vim.api.nvim_create_augroup("SuperMarkdownSpecDiffLive", { clear = true })
 
 local diff_states = {} -- bufnr -> { enabled = bool, show_inline_deleted = bool, base_ref = string, hunks = {}, stats = {} }
+local live_refresh_timers = {} -- bufnr -> uv_timer
 local dash_win = nil
 local dash_buf = nil
 local split_sessions = {} -- tabpage -> { source_buf, source_win, base_buf, base_win, prev_tab }
+local cache_generation = 0
+
+function M.get_cache_generation()
+  return cache_generation
+end
+
+--- Run git synchronously using direct argv execution (no /bin/sh shell fork)
+--- @param args string[]
+--- @param stdin_text? string
+--- @return string stdout, integer code, string stderr
+local function run_git_sync(args, stdin_text)
+  if vim.system then
+    local opts = { text = true, timeout = 4000 }
+    if stdin_text ~= nil then
+      opts.stdin = stdin_text
+    end
+    local ok, res = pcall(function()
+      return vim.system(args, opts):wait()
+    end)
+    if ok and res then
+      return res.stdout or "", res.code or 1, res.stderr or ""
+    end
+    return "", 1, ""
+  end
+  local out = stdin_text ~= nil and vim.fn.system(args, stdin_text) or vim.fn.system(args)
+  return out or "", vim.v.shell_error, ""
+end
+
+--- Run git asynchronously using direct argv execution (never blocks Neovim UI)
+--- @param args string[]
+--- @param cb fun(stdout: string, code: integer)
+local function run_git_async(args, cb)
+  if vim.system then
+    local ok = pcall(vim.system, args, { text = true, timeout = 4000 }, function(res)
+      local out = (res and res.stdout) or ""
+      local code = (res and res.code) or 1
+      vim.schedule(function()
+        pcall(cb, out, code)
+      end)
+    end)
+    if ok then
+      return
+    end
+  end
+  local out, code = run_git_sync(args)
+  vim.schedule(function()
+    pcall(cb, out, code)
+  end)
+end
+
+local function read_small_file(path, max_bytes)
+  local uv = vim.uv or vim.loop
+  if not uv or not uv.fs_open then return nil end
+  local fd = uv.fs_open(path, "r", 438)
+  if not fd then return nil end
+  local data = uv.fs_read(fd, max_bytes or 1024, 0)
+  uv.fs_close(fd)
+  return data
+end
+
+--- Pure-libuv upward .git lookup (zero subprocesses)
+--- @param dir string
+--- @return string|nil root, string|nil git_dir
+local function find_git_root_and_dir_fs(dir)
+  local uv = vim.uv or vim.loop
+  if not uv or not uv.fs_stat or not dir or dir == "" then
+    return nil, nil
+  end
+  local cur = dir:gsub("/+$", "")
+  if cur == "" then cur = "/" end
+  for _ = 1, 64 do
+    local dot_git = (cur == "/" and "/.git" or (cur .. "/.git"))
+    local st = uv.fs_stat(dot_git)
+    if st then
+      local real_root = uv.fs_realpath and uv.fs_realpath(cur) or cur
+      if st.type == "directory" then
+        return real_root, real_root .. "/.git"
+      elseif st.type == "file" then
+        local content = read_small_file(dot_git, 1024)
+        local gd = content and content:match("gitdir:%s*([^\r\n]+)")
+        if gd and gd ~= "" then
+          gd = vim.trim(gd)
+          if gd:sub(1, 1) ~= "/" then
+            gd = vim.fn.fnamemodify(real_root .. "/" .. gd, ":p"):gsub("/+$", "")
+          end
+          return real_root, gd
+        end
+        return real_root, nil
+      end
+    end
+    if cur == "/" then break end
+    local parent = cur:match("^(.+)/[^/]+$")
+    if not parent or parent == "" then parent = "/" end
+    if parent == cur then break end
+    cur = parent
+  end
+  return nil, nil
+end
+
+--- Compute a cheap libuv mtime signature of the repository's git HEAD & index state.
+--- Changes instantaneously on any `git add`/`commit`/`checkout`/`stage_hunk`, allowing
+--- long-lived caching with zero periodic `git` stalls during normal typing.
+--- @param git_dir string|nil
+--- @return string|nil
+local function git_state_sig(git_dir)
+  local uv = vim.uv or vim.loop
+  if not uv or not uv.fs_stat or not git_dir or git_dir == "" then
+    return nil
+  end
+  local hst = uv.fs_stat(git_dir .. "/HEAD")
+  local ist = uv.fs_stat(git_dir .. "/index")
+  local head_m = hst and hst.mtime and (tostring(hst.mtime.sec) .. ":" .. tostring(hst.mtime.nsec)) or "0"
+  local idx_m = ist and ist.mtime and (tostring(ist.mtime.sec) .. ":" .. tostring(ist.mtime.nsec)) or "0"
+  local ref_m = "0"
+  local head_txt = read_small_file(git_dir .. "/HEAD", 256)
+  local ref_rel = head_txt and head_txt:match("^ref:%s*([^\r\n]+)")
+  if ref_rel and ref_rel ~= "" then
+    local rst = uv.fs_stat(git_dir .. "/" .. vim.trim(ref_rel))
+    if rst and rst.mtime then
+      ref_m = tostring(rst.mtime.sec) .. ":" .. tostring(rst.mtime.nsec)
+    end
+  end
+  return head_m .. "|" .. idx_m .. "|" .. ref_m
+end
 
 local function get_diff_opts()
   local opts = (config.options and config.options.diff) or {}
@@ -430,31 +555,52 @@ function M.pair_word_diffs(old_lines, new_lines)
   return { old_wd = old_wd, new_wd = new_wd }
 end
 
-local git_file_cache = {} -- file_path -> { is_git = bool, dir = string, root = string, rel_path = string, tracked = bool }
-local git_head_cache = {} -- key (file_path:base_ref) -> { old_lines = table|nil, ts = number, label = string|nil }
-local diff_compute_cache = {} -- bufnr -> { tick = number, base_ref = string, ts = number, hunks = table, stats = table, sec_diffs = table, old_lines = table|nil }
-local GIT_HEAD_TTL_NS = 5 * 1e9 -- 5 seconds
+local git_file_cache = {} -- file_path -> { is_git = bool, dir = string, root = string, git_dir = string|nil, rel_path = string, tracked = bool }
+local git_head_cache = {} -- key (file_path:base_ref) -> { old_lines = table|nil, ts = number, state_sig = string|nil, label = string|nil }
+local git_head_inflight = {} -- head_key -> boolean
+local merge_base_cache = {} -- root -> { sha = string|false, branch = string|nil, state_sig = string|nil, ts = number }
+local staged_summary_cache = {} -- file_path -> { summary = table, state_sig = string|nil, ts = number }
+local branches_cache = {} -- root -> { branches = string[], state_sig = string|nil, ts = number }
+local branches_inflight = {} -- root -> boolean
+local diff_compute_cache = {} -- bufnr -> { tick = number, base_ref = string, state_sig = string|nil, ts = number, hunks = table, stats = table, sec_diffs = table, old_lines = table|nil }
+local GIT_HEAD_TTL_NS = 30 * 1e9 -- 30s fallback TTL when git_dir mtime unavailable
+local BRANCHES_TTL_NS = 30 * 1e9
 
---- Resolve git repository info for a file path (supports tracked and untracked files)
+--- Resolve git repository info for a file path (pure-libuv git root + cached rel_path)
 --- @param file_path string
 --- @param force? boolean
 --- @return table ginfo
 local function get_git_info(file_path, force)
   if not file_path or file_path == "" then
-    return { is_git = false, dir = "", root = "", rel_path = "", tracked = false }
+    return { is_git = false, dir = "", root = "", git_dir = nil, rel_path = "", tracked = false }
   end
   if not force and git_file_cache[file_path] then
     return git_file_cache[file_path]
   end
 
   local dir = vim.fs.dirname(file_path)
-  local root = vim.fn.system(string.format("git -C %s rev-parse --show-toplevel 2>/dev/null", vim.fn.shellescape(dir))):gsub("%s+$", "")
-  local is_git = (vim.v.shell_error == 0 and root ~= "")
+  local root, git_dir = nil, nil
+  if not vim.env.GIT_DIR and not vim.env.GIT_WORK_TREE then
+    root, git_dir = find_git_root_and_dir_fs(dir)
+  end
+  if not root then
+    local out, code = run_git_sync({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+    if code == 0 then
+      root = vim.trim(out)
+      if root ~= "" then
+        local _, gd = find_git_root_and_dir_fs(root)
+        git_dir = gd
+      end
+    end
+  end
+
+  local is_git = (root ~= nil and root ~= "")
   local rel_path = ""
   local tracked = false
 
   if is_git then
-    rel_path = vim.fn.system(string.format("git -C %s ls-files --full-name -- %s 2>/dev/null", vim.fn.shellescape(dir), vim.fn.shellescape(file_path))):gsub("%s+$", "")
+    local ls_out, ls_code = run_git_sync({ "git", "-C", dir, "ls-files", "--full-name", "--", file_path })
+    rel_path = (ls_code == 0) and vim.trim(ls_out) or ""
     if rel_path ~= "" then
       tracked = true
     else
@@ -473,21 +619,37 @@ local function get_git_info(file_path, force)
     end
   end
 
-  local ginfo = { is_git = is_git, dir = dir, root = root, rel_path = rel_path, tracked = tracked }
+  local ginfo = { is_git = is_git, dir = dir, root = root or "", git_dir = git_dir, rel_path = rel_path, tracked = tracked }
   git_file_cache[file_path] = ginfo
   return ginfo
 end
 
---- Resolve branch merge-base ref (main / master / origin/main / origin/master)
+--- Resolve branch merge-base ref (main / master / origin/main / origin/master), cached per repo HEAD state
 --- @param root string
+--- @param git_dir? string
 --- @return string|nil sha, string|nil branch_name
-local function resolve_merge_base(root)
+local function resolve_merge_base(root, git_dir)
+  if not root or root == "" then return nil, nil end
+  local now = vim.uv.hrtime()
+  local sig = git_state_sig(git_dir)
+  local cached = merge_base_cache[root]
+  if cached then
+    if (sig and cached.state_sig == sig) or (not sig and (now - cached.ts) < GIT_HEAD_TTL_NS) then
+      if cached.sha == false then
+        return nil, nil
+      end
+      return cached.sha, cached.branch
+    end
+  end
   for _, candidate in ipairs({ "main", "master", "origin/main", "origin/master" }) do
-    local sha = vim.fn.system(string.format("git -C %s merge-base HEAD %s 2>/dev/null", vim.fn.shellescape(root), vim.fn.shellescape(candidate))):gsub("%s+$", "")
-    if vim.v.shell_error == 0 and sha ~= "" then
+    local out, code = run_git_sync({ "git", "-C", root, "merge-base", "HEAD", candidate })
+    local sha = vim.trim(out)
+    if code == 0 and sha ~= "" then
+      merge_base_cache[root] = { sha = sha, branch = candidate, state_sig = sig, ts = now }
       return sha, candidate
     end
   end
+  merge_base_cache[root] = { sha = false, branch = nil, state_sig = sig, ts = now }
   return nil, nil
 end
 
@@ -496,6 +658,7 @@ end
 function M.invalidate_cache(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   diff_compute_cache[bufnr] = nil
+  cache_generation = cache_generation + 1
   pcall(function()
     local focus_mod = require("super-markdown.focus")
     if focus_mod.invalidate_cache then
@@ -505,7 +668,13 @@ function M.invalidate_cache(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     local file_path = vim.api.nvim_buf_get_name(bufnr)
     if file_path ~= "" then
+      local prev_ginfo = git_file_cache[file_path]
+      if prev_ginfo and prev_ginfo.root ~= "" then
+        merge_base_cache[prev_ginfo.root] = nil
+        branches_cache[prev_ginfo.root] = nil
+      end
       git_file_cache[file_path] = nil
+      staged_summary_cache[file_path] = nil
       for k, _ in pairs(git_head_cache) do
         if vim.startswith(k, file_path .. ":") then
           git_head_cache[k] = nil
@@ -513,6 +682,21 @@ function M.invalidate_cache(bufnr)
       end
     end
   end
+end
+
+--- Clean up per-buffer caches and timers on BufWipeout
+--- @param bufnr number
+function M.cleanup_buffer(bufnr)
+  if not bufnr then return end
+  if live_refresh_timers[bufnr] then
+    pcall(function()
+      live_refresh_timers[bufnr]:stop()
+      live_refresh_timers[bufnr]:close()
+    end)
+    live_refresh_timers[bufnr] = nil
+  end
+  diff_states[bufnr] = nil
+  diff_compute_cache[bufnr] = nil
 end
 
 --- Notify TOC sidebar and preview pane to refresh after diff base / staging changes
@@ -538,15 +722,110 @@ local function notify_ui_refresh(bufnr)
   end)
 end
 
+local function parse_git_show_lines(old_content, code, ginfo, base_ref, label)
+  if code == 0 then
+    local old_lines = vim.split(old_content, "\n", { plain = true })
+    if old_lines[#old_lines] == "" then
+      table.remove(old_lines, #old_lines)
+    end
+    return old_lines, label
+  end
+  local out_label = label
+  if not ginfo.tracked and (base_ref == "index" or base_ref == ":0" or base_ref == "HEAD") then
+    out_label = "git:new-file"
+  end
+  return {}, out_label
+end
+
+local function is_cache_fresh(entry, state_sig, now, ttl_ns)
+  if not entry then return false end
+  if state_sig and entry.state_sig == state_sig then
+    return true
+  end
+  if not state_sig and (now - (entry.ts or 0)) < (ttl_ns or GIT_HEAD_TTL_NS) then
+    return true
+  end
+  return false
+end
+
+--- Trigger a non-blocking async git show refresh for (file_path, base_ref) with single-flight dedup
+local function refresh_base_lines_async(bufnr, file_path, ginfo, base_ref, head_key, state_sig)
+  if git_head_inflight[head_key] then return end
+  git_head_inflight[head_key] = true
+
+  local function run_show(show_spec, label)
+    run_git_async({ "git", "-C", ginfo.root, "show", show_spec }, function(old_content, code)
+      git_head_inflight[head_key] = nil
+      local old_lines, final_label = parse_git_show_lines(old_content, code, ginfo, base_ref, label)
+      git_head_cache[head_key] = {
+        old_lines = old_lines,
+        ts = vim.uv.hrtime(),
+        state_sig = state_sig,
+        label = final_label,
+      }
+      diff_compute_cache[bufnr] = nil
+      staged_summary_cache[file_path] = nil
+      cache_generation = cache_generation + 1
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        pcall(function()
+          local focus_mod = require("super-markdown.focus")
+          if focus_mod.invalidate_cache then
+            focus_mod.invalidate_cache(bufnr)
+          end
+        end)
+        pcall(vim.cmd, "redrawstatus")
+      end
+    end)
+  end
+
+  if base_ref == "index" or base_ref == ":0" then
+    run_show(":0:" .. ginfo.rel_path, "git:index")
+  elseif base_ref == "merge-base" then
+    -- Resolve merge-base candidates asynchronously
+    local candidates = { "main", "master", "origin/main", "origin/master" }
+    local function try_next(idx)
+      local cand = candidates[idx]
+      if not cand then
+        merge_base_cache[ginfo.root] = { sha = false, branch = nil, state_sig = state_sig, ts = vim.uv.hrtime() }
+        run_show("HEAD:" .. ginfo.rel_path, "git:HEAD")
+        return
+      end
+      run_git_async({ "git", "-C", ginfo.root, "merge-base", "HEAD", cand }, function(out, code)
+        local sha = vim.trim(out)
+        if code == 0 and sha ~= "" then
+          merge_base_cache[ginfo.root] = { sha = sha, branch = cand, state_sig = state_sig, ts = vim.uv.hrtime() }
+          run_show(sha .. ":" .. ginfo.rel_path, "git:merge-base(" .. cand .. ")")
+        else
+          try_next(idx + 1)
+        end
+      end)
+    end
+    local cached_mb = merge_base_cache[ginfo.root]
+    if cached_mb and is_cache_fresh(cached_mb, state_sig, vim.uv.hrtime(), GIT_HEAD_TTL_NS) then
+      if cached_mb.sha and cached_mb.sha ~= false then
+        run_show(cached_mb.sha .. ":" .. ginfo.rel_path, "git:merge-base(" .. (cached_mb.branch or "main") .. ")")
+      else
+        run_show("HEAD:" .. ginfo.rel_path, "git:HEAD")
+      end
+    else
+      try_next(1)
+    end
+  else
+    run_show(base_ref .. ":" .. ginfo.rel_path, "git:" .. base_ref)
+  end
+end
+
 --- Fetch base lines from git (index, HEAD, merge-base, commit ref), checkpoint, or disk fallback
 --- @param bufnr number
 --- @param base_ref? string
+--- @param opts? { non_blocking?: boolean }
 --- @return string[]|nil old_lines, string source_label, table|nil ginfo
-function M.get_base_lines(bufnr, base_ref)
+function M.get_base_lines(bufnr, base_ref, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return nil, "none", nil
   end
+  opts = opts or {}
 
   base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
 
@@ -570,19 +849,27 @@ function M.get_base_lines(bufnr, base_ref)
 
   if ginfo.is_git and ginfo.rel_path ~= "" then
     local head_key = file_path .. ":" .. base_ref
+    local state_sig = git_state_sig(ginfo.git_dir)
     local hcache = git_head_cache[head_key]
     local old_lines = nil
     local label = "git:" .. base_ref
-    if hcache and (now - hcache.ts) < GIT_HEAD_TTL_NS then
+    if is_cache_fresh(hcache, state_sig, now, GIT_HEAD_TTL_NS) then
       old_lines = hcache.old_lines
       label = hcache.label or label
+    elseif opts.non_blocking then
+      -- Never block redraw/statusline/poll hot paths: return stale cache if present and refresh in background
+      refresh_base_lines_async(bufnr, file_path, ginfo, base_ref, head_key, state_sig)
+      if hcache and hcache.old_lines then
+        return hcache.old_lines, hcache.label or label, ginfo
+      end
+      return nil, label, ginfo
     else
       local show_spec = nil
       if base_ref == "index" or base_ref == ":0" then
         show_spec = ":0:" .. ginfo.rel_path
         label = "git:index"
       elseif base_ref == "merge-base" then
-        local mb_sha, mb_branch = resolve_merge_base(ginfo.root)
+        local mb_sha, mb_branch = resolve_merge_base(ginfo.root, ginfo.git_dir)
         if mb_sha then
           show_spec = mb_sha .. ":" .. ginfo.rel_path
           label = "git:merge-base(" .. (mb_branch or "main") .. ")"
@@ -595,20 +882,9 @@ function M.get_base_lines(bufnr, base_ref)
         label = "git:" .. base_ref
       end
 
-      local old_content = vim.fn.system(string.format("git -C %s show %s 2>/dev/null", vim.fn.shellescape(ginfo.root), vim.fn.shellescape(show_spec)))
-      if vim.v.shell_error == 0 then
-        old_lines = vim.split(old_content, "\n", { plain = true })
-        if old_lines[#old_lines] == "" then
-          table.remove(old_lines, #old_lines)
-        end
-      else
-        -- File is untracked or did not exist in this git ref -> treat base as empty (all lines newly added)
-        old_lines = {}
-        if not ginfo.tracked and (base_ref == "index" or base_ref == ":0" or base_ref == "HEAD") then
-          label = "git:new-file"
-        end
-      end
-      git_head_cache[head_key] = { old_lines = old_lines, ts = now, label = label }
+      local old_content, code = run_git_sync({ "git", "-C", ginfo.root, "show", show_spec })
+      old_lines, label = parse_git_show_lines(old_content, code, ginfo, base_ref, label)
+      git_head_cache[head_key] = { old_lines = old_lines, ts = now, state_sig = state_sig, label = label }
     end
     if old_lines then
       return old_lines, label, ginfo
@@ -622,10 +898,11 @@ function M.get_base_lines(bufnr, base_ref)
   return nil, "none", ginfo
 end
 
---- Compute staged summary (Git Index vs HEAD) so HUD/statusline can display both review layers
+--- Compute staged summary (Git Index vs HEAD), cached per repository HEAD/index state
 --- @param bufnr? number
+--- @param opts? { non_blocking?: boolean }
 --- @return table|nil { added, modified, deleted, hunk_count, hunks }
-function M.get_staged_summary(bufnr)
+function M.get_staged_summary(bufnr, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then return nil end
   local file_path = vim.api.nvim_buf_get_name(bufnr)
@@ -633,23 +910,36 @@ function M.get_staged_summary(bufnr)
   local ginfo = get_git_info(file_path, false)
   if not (ginfo.is_git and ginfo.rel_path ~= "") then return nil end
 
-  local head_lines = M.get_base_lines(bufnr, "HEAD") or {}
-  local index_lines = M.get_base_lines(bufnr, "index") or {}
-  local hunks, stats = M.diff_lines(head_lines, index_lines)
-  return {
+  local now = vim.uv.hrtime()
+  local state_sig = git_state_sig(ginfo.git_dir)
+  local sc = staged_summary_cache[file_path]
+  if is_cache_fresh(sc, state_sig, now, GIT_HEAD_TTL_NS) then
+    return sc.summary
+  end
+
+  local head_lines = M.get_base_lines(bufnr, "HEAD", opts)
+  local index_lines = M.get_base_lines(bufnr, "index", opts)
+  if opts and opts.non_blocking and (head_lines == nil or index_lines == nil) then
+    return sc and sc.summary or nil
+  end
+  local hunks, stats = M.diff_lines(head_lines or {}, index_lines or {})
+  local summary = {
     added = stats.added or 0,
     modified = stats.modified or 0,
     deleted = stats.deleted or 0,
     hunk_count = #hunks,
     hunks = hunks,
   }
+  staged_summary_cache[file_path] = { summary = summary, state_sig = state_sig, ts = now }
+  return summary
 end
 
 --- Extract diff against git HEAD (or base_ref) with disk fallback
 --- @param bufnr number
 --- @param base_ref? string (e.g. "HEAD")
+--- @param opts? { non_blocking?: boolean }
 --- @return table hunks, table stats
-function M.compute_diff(bufnr, base_ref)
+function M.compute_diff(bufnr, base_ref, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return {}, { added = 0, modified = 0, deleted = 0 }
@@ -661,13 +951,21 @@ function M.compute_diff(bufnr, base_ref)
   end
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local now = vim.uv.hrtime()
+  local ginfo = (file_path ~= "") and get_git_info(file_path, false) or nil
+  local state_sig = (ginfo and ginfo.is_git) and git_state_sig(ginfo.git_dir) or nil
   local dc = diff_compute_cache[bufnr]
-  if dc and dc.tick == tick and dc.base_ref == base_ref and (now - dc.ts) < GIT_HEAD_TTL_NS then
+  if dc and dc.tick == tick and dc.base_ref == base_ref and is_cache_fresh(dc, state_sig, now, GIT_HEAD_TTL_NS) then
     return dc.hunks, dc.stats
   end
 
   local cur_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local old_lines, _ = M.get_base_lines(bufnr, base_ref)
+  local old_lines, _ = M.get_base_lines(bufnr, base_ref, opts)
+  if opts and opts.non_blocking and old_lines == nil then
+    if dc and dc.base_ref == base_ref then
+      return dc.hunks, dc.stats
+    end
+    return {}, { added = 0, modified = 0, deleted = 0 }
+  end
 
   local hunks, stats
   if old_lines then
@@ -679,6 +977,7 @@ function M.compute_diff(bufnr, base_ref)
   diff_compute_cache[bufnr] = {
     tick = tick,
     base_ref = base_ref,
+    state_sig = state_sig,
     ts = now,
     hunks = hunks,
     stats = stats,
@@ -1155,35 +1454,65 @@ local function resolve_source_buf(bufnr)
   return bufnr
 end
 
---- Attach live auto-refresh autocmds for a buffer with diff mode active
+--- Attach live auto-refresh autocmds for a buffer with diff mode active (debounced on TextChanged)
 local function attach_live_refresh(bufnr)
   pcall(vim.api.nvim_clear_autocmds, { group = DIFF_AUGROUP, buffer = bufnr })
-  vim.api.nvim_create_autocmd({ "BufWritePost", "InsertLeave", "TextChanged" }, {
+  local function do_refresh(ev_name)
+    local st = diff_states[bufnr]
+    if not (st and st.enabled and vim.api.nvim_buf_is_valid(bufnr)) then return end
+    local synced_split = false
+    for tab, sess in pairs(split_sessions) do
+      if sess and sess.source_buf == bufnr and vim.api.nvim_tabpage_is_valid(tab) then
+        if ev_name == "BufWritePost" and type(sess.reload_left_base) == "function" then
+          pcall(sess.reload_left_base)
+        elseif type(sess.sync_live_edit) == "function" then
+          pcall(sess.sync_live_edit)
+        end
+        synced_split = true
+      end
+    end
+    if not synced_split then
+      M.render(bufnr, {
+        base_ref = st.base_ref,
+        show_inline_deleted = st.show_inline_deleted,
+        split_green_mode = st.split_green_mode == true,
+      })
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "BufWritePost", "InsertLeave" }, {
     group = DIFF_AUGROUP,
     buffer = bufnr,
     callback = function(ev)
-      local st = diff_states[bufnr]
-      if not (st and st.enabled and vim.api.nvim_buf_is_valid(bufnr)) then return end
-      -- If any side-by-side diff split is tracking this buffer, keep BOTH panes in sync
-      -- in split_green_mode (no ghost virtual lines, updated red left marks & winbars).
-      local synced_split = false
-      for tab, sess in pairs(split_sessions) do
-        if sess and sess.source_buf == bufnr and vim.api.nvim_tabpage_is_valid(tab) then
-          if ev and ev.event == "BufWritePost" and type(sess.reload_left_base) == "function" then
-            pcall(sess.reload_left_base)
-          elseif type(sess.sync_live_edit) == "function" then
-            pcall(sess.sync_live_edit)
-          end
-          synced_split = true
+      do_refresh(ev and ev.event or "")
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("TextChanged", {
+    group = DIFF_AUGROUP,
+    buffer = bufnr,
+    callback = function()
+      local uv = vim.uv or vim.loop
+      if #vim.api.nvim_list_uis() > 0 and uv and uv.new_timer then
+        if not live_refresh_timers[bufnr] then
+          live_refresh_timers[bufnr] = uv.new_timer()
         end
+        live_refresh_timers[bufnr]:stop()
+        live_refresh_timers[bufnr]:start(120, 0, vim.schedule_wrap(function()
+          do_refresh("TextChanged")
+        end))
+      else
+        do_refresh("TextChanged")
       end
-      if not synced_split then
-        M.render(bufnr, {
-          base_ref = st.base_ref,
-          show_inline_deleted = st.show_inline_deleted,
-          split_green_mode = st.split_green_mode == true,
-        })
-      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = DIFF_AUGROUP,
+    buffer = bufnr,
+    once = true,
+    callback = function()
+      M.cleanup_buffer(bufnr)
     end,
   })
 end
@@ -1241,6 +1570,13 @@ end
 --- @param bufnr? number
 function M.clear(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if live_refresh_timers[bufnr] then
+    pcall(function()
+      live_refresh_timers[bufnr]:stop()
+      live_refresh_timers[bufnr]:close()
+    end)
+    live_refresh_timers[bufnr] = nil
+  end
   pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_DIFF, 0, -1)
   pcall(vim.api.nvim_clear_autocmds, { group = DIFF_AUGROUP, buffer = bufnr })
   if diff_states[bufnr] then
@@ -2448,47 +2784,75 @@ function M.stage_hunk(bufnr, hunk)
 
   -- If untracked, mark intent-to-add so git apply --cached works hunk-by-hunk
   if not ginfo.tracked then
-    vim.fn.system(string.format("git -C %s add -N -- %s 2>/dev/null", vim.fn.shellescape(ginfo.root), vim.fn.shellescape(ginfo.rel_path)))
+    run_git_sync({ "git", "-C", ginfo.root, "add", "-N", "--", ginfo.rel_path })
     git_file_cache[file_path] = nil
     ginfo = get_git_info(file_path, true)
   end
 
   local patch = M.build_hunk_patch(ginfo.rel_path, hunk)
-  local cmd = string.format("git -C %s apply --cached --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
-  local out = vim.fn.system(cmd, patch)
-  if vim.v.shell_error ~= 0 then
-    return false, vim.trim(out or "git apply --cached failed")
+  local out, code, stderr = run_git_sync({ "git", "-C", ginfo.root, "apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-" }, patch)
+  if code ~= 0 then
+    local err_msg = vim.trim((stderr ~= "" and stderr) or out or "git apply --cached failed")
+    return false, err_msg
   end
   return true, nil
 end
 
---- List all local and remote git branches for the buffer's repository
---- @param bufnr? number
---- @return string[] branches
-function M.list_git_branches(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
-  if not vim.api.nvim_buf_is_valid(bufnr) then return {} end
-  local file_path = vim.api.nvim_buf_get_name(bufnr)
-  local ginfo = get_git_info(file_path, false)
-  if not (ginfo.is_git and ginfo.root ~= "") then return {} end
-
-  local out = vim.fn.system(string.format(
-    "git -C %s branch -a --format='%%(refname:short)' 2>/dev/null",
-    vim.fn.shellescape(ginfo.root)
-  ))
-  if vim.v.shell_error ~= 0 or not out or out == "" then
-    return {}
-  end
-
+local function parse_branch_list(out)
   local seen = {}
   local branches = {}
-  for _, line in ipairs(vim.split(out, "\n", { trimempty = true })) do
+  for _, line in ipairs(vim.split(out or "", "\n", { trimempty = true })) do
     local b = vim.trim(line)
     if b ~= "" and not b:match("/HEAD$") and b ~= "HEAD" and not b:match("^%(HEAD detached") and not seen[b] then
       seen[b] = true
       table.insert(branches, b)
     end
   end
+  return branches
+end
+
+--- List all local and remote git branches for the buffer's repository (cached + optional non-blocking async refresh)
+--- @param bufnr? number
+--- @param opts? { non_blocking?: boolean }
+--- @return string[] branches
+function M.list_git_branches(bufnr, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then return {} end
+  local file_path = vim.api.nvim_buf_get_name(bufnr)
+  local ginfo = get_git_info(file_path, false)
+  if not (ginfo.is_git and ginfo.root ~= "") then return {} end
+
+  local now = vim.uv.hrtime()
+  local sig = git_state_sig(ginfo.git_dir)
+  local cached = branches_cache[ginfo.root]
+  if cached and ((sig and cached.state_sig == sig) or (now - cached.ts) < BRANCHES_TTL_NS) then
+    return cached.branches
+  end
+
+  if opts and opts.non_blocking then
+    if not branches_inflight[ginfo.root] then
+      branches_inflight[ginfo.root] = true
+      run_git_async({ "git", "-C", ginfo.root, "branch", "-a", "--format=%(refname:short)" }, function(out, code)
+        branches_inflight[ginfo.root] = nil
+        if code == 0 then
+          branches_cache[ginfo.root] = {
+            branches = parse_branch_list(out),
+            state_sig = sig,
+            ts = vim.uv.hrtime(),
+          }
+          cache_generation = cache_generation + 1
+        end
+      end)
+    end
+    return cached and cached.branches or {}
+  end
+
+  local out, code = run_git_sync({ "git", "-C", ginfo.root, "branch", "-a", "--format=%(refname:short)" })
+  if code ~= 0 or not out or out == "" then
+    return {}
+  end
+  local branches = parse_branch_list(out)
+  branches_cache[ginfo.root] = { branches = branches, state_sig = sig, ts = now }
   return branches
 end
 
@@ -2521,7 +2885,7 @@ function M.pick_base_ref(bufnr, on_chosen, opts)
   if ginfo.is_git and ginfo.rel_path ~= "" then
     add_choice("HEAD", "Git HEAD                — All uncommitted changes since last commit")
     add_choice("index", "Git Index (:0)          — Unreviewed queue (staged hunks = reviewed)")
-    local mb_sha, mb_branch = resolve_merge_base(ginfo.root)
+    local mb_sha, mb_branch = resolve_merge_base(ginfo.root, ginfo.git_dir)
     if mb_sha then
       add_choice("merge-base", string.format("Branch Merge-Base (%s) — Full branch/PR spec diff", mb_branch or "main"))
     end
@@ -2537,11 +2901,8 @@ function M.pick_base_ref(bufnr, on_chosen, opts)
 
   -- Add recent commits touching this spec file
   if ginfo.is_git and ginfo.rel_path ~= "" then
-    local log_out = vim.fn.system(string.format(
-      "git -C %s log -n 10 --format=%%h%%x09%%cr%%x09%%s -- %s 2>/dev/null",
-      vim.fn.shellescape(ginfo.root), vim.fn.shellescape(ginfo.rel_path)
-    ))
-    if vim.v.shell_error == 0 and log_out ~= "" then
+    local log_out, log_code = run_git_sync({ "git", "-C", ginfo.root, "log", "-n", "10", "--format=%h\t%cr\t%s", "--", ginfo.rel_path })
+    if log_code == 0 and log_out ~= "" then
       for _, row in ipairs(vim.split(log_out, "\n", { trimempty = true })) do
         local sha, rel_time, subj = row:match("^([^\t]+)\t([^\t]+)\t(.*)$")
         if sha then
@@ -2735,11 +3096,11 @@ function M.unstage_hunk_at_cursor(bufnr, lnum, opts)
   if not target_hunk then return false end
 
   local patch = M.build_hunk_patch(ginfo.rel_path, target_hunk, { reverse = true })
-  local cmd = string.format("git -C %s apply --cached --unidiff-zero --whitespace=nowarn - 2>&1", vim.fn.shellescape(ginfo.root))
-  local out = vim.fn.system(cmd, patch)
-  if vim.v.shell_error ~= 0 then
+  local out, code, stderr = run_git_sync({ "git", "-C", ginfo.root, "apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-" }, patch)
+  if code ~= 0 then
     if not opts.silent then
-      vim.notify("SuperMarkdown: Could not unstage hunk (" .. vim.trim(out or "failed") .. ")", vim.log.levels.WARN)
+      local err_msg = vim.trim((stderr ~= "" and stderr) or out or "failed")
+      vim.notify("SuperMarkdown: Could not unstage hunk (" .. err_msg .. ")", vim.log.levels.WARN)
     end
     return false
   end

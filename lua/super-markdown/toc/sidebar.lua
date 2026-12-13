@@ -17,6 +17,7 @@ local augroup_id = nil
 local global_augroup_id = nil
 local buffer_augroup_id = nil
 local tab_sidebars = {}
+local refresh_timer = nil
 local NS_ID = vim.api.nvim_create_namespace("super_markdown_toc_sidebar")
 local NS_ACTIVE = vim.api.nvim_create_namespace("super_markdown_toc_sidebar_active")
 
@@ -358,34 +359,23 @@ function M.toggle(opts)
   M.open(opts)
 end
 
-local refresh_timer = nil
-
 function M.debounced_refresh(delay_ms)
   delay_ms = delay_ms or 100
-  if refresh_timer then
-    pcall(function()
-      refresh_timer:stop()
-      refresh_timer:close()
-    end)
-    refresh_timer = nil
+  if not refresh_timer then
+    refresh_timer = vim.uv.new_timer()
   end
-  refresh_timer = vim.uv.new_timer()
-  refresh_timer:start(
-    delay_ms,
-    0,
-    vim.schedule_wrap(function()
-      if refresh_timer then
-        pcall(function()
-          refresh_timer:stop()
-          refresh_timer:close()
-        end)
-        refresh_timer = nil
-      end
-      if M.is_open() then
-        M.refresh()
-      end
-    end)
-  )
+  if refresh_timer then
+    refresh_timer:stop()
+    refresh_timer:start(
+      delay_ms,
+      0,
+      vim.schedule_wrap(function()
+        if M.is_open() then
+          M.refresh()
+        end
+      end)
+    )
+  end
 end
 
 function M.refresh()
@@ -623,12 +613,14 @@ function M.sync_cursor(force)
     last_active_idx = nil
     last_preview_row = nil
   end
-  -- While user is actively browsing inside sidebar, highlight the cursor's current row
+  -- While user is actively browsing inside sidebar, highlight the cursor's current row (skip if unchanged)
   if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) and vim.api.nvim_get_current_win() == sidebar_win then
     if #visible_items > 0 then
       local cursor_row = vim.api.nvim_win_get_cursor(sidebar_win)[1]
       local heading_idx = math.max(1, math.min(#visible_items, cursor_row - 2))
-      apply_active_indicator(heading_idx)
+      if force or heading_idx ~= last_active_idx then
+        apply_active_indicator(heading_idx)
+      end
     end
     return
   end

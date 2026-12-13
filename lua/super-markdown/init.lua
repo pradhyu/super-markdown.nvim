@@ -151,20 +151,34 @@ function M.setup(user_opts)
     end,
   })
 
-  -- Refresh highlights on ColorScheme changes
-  vim.api.nvim_create_autocmd("ColorScheme", {
+  -- Clean up per-buffer caches on BufWipeout to prevent memory leaks over long sessions
+  vim.api.nvim_create_autocmd("BufWipeout", {
     group = augroup,
-    callback = function()
-      highlights.setup()
+    callback = function(ev)
+      local b = ev.buf
+      if statusline.cleanup_buffer then
+        pcall(statusline.cleanup_buffer, b)
+      end
+      if spec_diff.cleanup_buffer then
+        pcall(spec_diff.cleanup_buffer, b)
+      end
+      local toc_mod = package.loaded["super-markdown.toc"]
+      if toc_mod and toc_mod.invalidate_cache then
+        pcall(toc_mod.invalidate_cache, b)
+      end
     end,
   })
 end
 
-function M.setup_buffer_keymaps(bufnr)
-  local km = config.options.keymaps
-  -- Do not set `nowait = true` on any keymap LHS that is a strict prefix of another
-  -- configured keymap (e.g. `<leader>md` vs `<leader>md*`), otherwise Neovim / which-key
-  -- executes the prefix immediately and hides all child options.
+local _cached_km_ref = nil
+local _cached_prefix_lhs = nil
+local _cached_all_lhs = nil
+local _cached_lhs_set = nil
+
+local function get_keymap_prefix_info(km)
+  if _cached_km_ref == km and _cached_prefix_lhs then
+    return _cached_prefix_lhs, _cached_all_lhs, _cached_lhs_set
+  end
   local prefix_lhs = {}
   local all_lhs = {}
   local lhs_set = {}
@@ -182,6 +196,19 @@ function M.setup_buffer_keymaps(bufnr)
       end
     end
   end
+  _cached_km_ref = km
+  _cached_prefix_lhs = prefix_lhs
+  _cached_all_lhs = all_lhs
+  _cached_lhs_set = lhs_set
+  return prefix_lhs, all_lhs, lhs_set
+end
+
+function M.setup_buffer_keymaps(bufnr)
+  local km = config.options.keymaps
+  -- Do not set `nowait = true` on any keymap LHS that is a strict prefix of another
+  -- configured keymap (e.g. `<leader>md` vs `<leader>md*`), otherwise Neovim / which-key
+  -- executes the prefix immediately and hides all child options.
+  local prefix_lhs, all_lhs, lhs_set = get_keymap_prefix_info(km)
 
   -- Clear any stale buffer-local SuperMarkdown prefix mappings (e.g. legacy `<leader>md` -> `:SuperMarkdown diff`
   -- from older user configs) that strictly collide with active child mappings like `<leader>mds` / `<leader>mdd`.

@@ -276,8 +276,49 @@ function M.get_block_range(bufnr, lnum, scope)
     return 1, total_lines, "root"
   end
 
-  -- 3. Section scope: from current heading to next heading of same or higher level
+  -- 3. Section scope: from current heading to next heading of same or higher level (O(H) via cached TOC headings)
   if scope == "section" then
+    local ok_toc, toc = pcall(require, "super-markdown.toc")
+    local headings = (ok_toc and toc.get_headings) and toc.get_headings(bufnr) or nil
+    if headings then
+      local cur_idx = nil
+      for i = #headings, 1, -1 do
+        if headings[i].lnum <= lnum then
+          cur_idx = i
+          break
+        end
+      end
+
+      if not cur_idx then
+        local end_preamble = headings[1] and math.max(1, headings[1].lnum - 1) or total_lines
+        return 1, end_preamble, "section_preamble"
+      end
+
+      local cur_h = headings[cur_idx]
+      local cur_head_idx = cur_h.lnum
+      local cur_head_lvl = cur_h.level or 1
+
+      local first_child_idx = nil
+      local end_sec = total_lines
+      for i = cur_idx + 1, #headings do
+        local h = headings[i]
+        local lvl = h.level or 1
+        if lvl > cur_head_lvl and not first_child_idx then
+          first_child_idx = h.lnum
+        end
+        if lvl <= cur_head_lvl then
+          end_sec = math.max(cur_head_idx, h.lnum - 1)
+          break
+        end
+      end
+
+      if first_child_idx and lnum < first_child_idx then
+        return cur_head_idx, math.max(cur_head_idx, first_child_idx - 1), "section_root_intro"
+      end
+
+      return cur_head_idx, end_sec, "section"
+    end
+
     local all_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
     local cur_head_idx = nil
     local cur_head_lvl = 1
@@ -292,7 +333,6 @@ function M.get_block_range(bufnr, lnum, scope)
     end
 
     if not cur_head_idx then
-      -- Document preamble before first heading
       local end_preamble = total_lines
       for l = 1, total_lines do
         if all_lines[l]:match("^%s*#+%s") then
@@ -303,7 +343,6 @@ function M.get_block_range(bufnr, lnum, scope)
       return 1, end_preamble, "section_preamble"
     end
 
-    -- If root heading (level 1) has subheadings, check if cursor is before first child subheading
     local first_child_idx = nil
     for l = cur_head_idx + 1, total_lines do
       local hashes = all_lines[l]:match("^%s*(#+)%s")
@@ -440,7 +479,8 @@ function M.setup_provider()
           has_hunks = st.changes_cache.has_hunks
         else
           local ok_an, analyzer = pcall(require, "super-markdown.spec.analyzer")
-          local hunks = (ok_df and spec_diff.compute_diff and spec_diff.compute_diff(bufnr)) or {}
+          local is_interactive = #vim.api.nvim_list_uis() > 0
+          local hunks = (ok_df and spec_diff.compute_diff and spec_diff.compute_diff(bufnr, nil, { non_blocking = is_interactive })) or {}
           has_hunks = #hunks > 0
           keep_line = {}
           if has_hunks then
@@ -555,6 +595,18 @@ function M.attach(bufnr)
 
   M.setup_provider()
 
+  local redraw_scheduled = false
+  local function schedule_redraw()
+    if redraw_scheduled then return end
+    redraw_scheduled = true
+    vim.schedule(function()
+      redraw_scheduled = false
+      if vim.api.nvim_buf_is_valid(bufnr) and M.is_enabled(bufnr) then
+        pcall(vim.cmd, "redraw")
+      end
+    end)
+  end
+
   local group = vim.api.nvim_create_augroup("SuperMarkdownFocus_" .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
     group = group,
@@ -565,10 +617,10 @@ function M.attach(bufnr)
         local st = buf_states[bufnr]
         if st and st.last_range then
           if cursor[1] < st.last_range[1] or cursor[1] > st.last_range[2] then
-            pcall(vim.cmd, "redraw")
+            schedule_redraw()
           end
         else
-          pcall(vim.cmd, "redraw")
+          schedule_redraw()
         end
       end
     end,

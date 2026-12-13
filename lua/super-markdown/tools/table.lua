@@ -3,18 +3,28 @@ local tables_render = require("super-markdown.render.tables")
 local M = {}
 
 local function find_table_range(bufnr, cursor_line)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  if not lines[cursor_line] or not tables_render.is_table_row(lines[cursor_line]) then
+  -- O(1) fast-path: inspect ONLY the cursor line first so InsertLeave outside tables never reads the entire buffer
+  local cur = vim.api.nvim_buf_get_lines(bufnr, cursor_line - 1, cursor_line, false)[1]
+  if not cur or not tables_render.is_table_row(cur) then
     return nil
   end
 
+  local total = vim.api.nvim_buf_line_count(bufnr)
   local start_lnum = cursor_line
-  while start_lnum > 1 and tables_render.is_table_row(lines[start_lnum - 1]) do
+  while start_lnum > 1 do
+    local prev = vim.api.nvim_buf_get_lines(bufnr, start_lnum - 2, start_lnum - 1, false)[1]
+    if not prev or not tables_render.is_table_row(prev) then
+      break
+    end
     start_lnum = start_lnum - 1
   end
 
   local end_lnum = cursor_line
-  while end_lnum < #lines and tables_render.is_table_row(lines[end_lnum + 1]) do
+  while end_lnum < total do
+    local nxt = vim.api.nvim_buf_get_lines(bufnr, end_lnum, end_lnum + 1, false)[1]
+    if not nxt or not tables_render.is_table_row(nxt) then
+      break
+    end
     end_lnum = end_lnum + 1
   end
 

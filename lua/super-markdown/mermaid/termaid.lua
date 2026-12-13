@@ -6,6 +6,22 @@ local M = {}
 local _cached_cmd = nil
 local _cached_available = nil
 local _render_cache = {}
+local _render_cache_order = {}
+local _render_inflight = {}
+local MAX_RENDER_CACHE = 128
+
+local function cache_put(key, val)
+  if not _render_cache[key] then
+    table.insert(_render_cache_order, key)
+    if #_render_cache_order > MAX_RENDER_CACHE then
+      local oldest = table.remove(_render_cache_order, 1)
+      if oldest then
+        _render_cache[oldest] = nil
+      end
+    end
+  end
+  _render_cache[key] = val
+end
 
 --- Highlight mapping for termaid's styled-json tokens
 local STYLE_MAP = {
@@ -92,6 +108,7 @@ function M.get_command()
     local test = vim.system({ "python3", "-m", "termaid", "--version" }):wait(1500)
     if test.code == 0 then
       _cached_cmd = { "python3", "-m", "termaid" }
+      _cached_available = true
       return _cached_cmd
     end
   end
@@ -107,14 +124,19 @@ function M.clear_cache()
   _cached_cmd = nil
   _cached_available = nil
   _render_cache = {}
+  _render_cache_order = {}
+  _render_inflight = {}
 end
 
---- Check if termaid is installed and executable
+--- Check if termaid is installed and executable (avoids duplicate --version probe)
 function M.is_available()
   if _cached_available ~= nil then
     return _cached_available
   end
   local cmd_tbl = M.get_command()
+  if _cached_available ~= nil then
+    return _cached_available
+  end
   local first = cmd_tbl[1]
   if #cmd_tbl == 1 then
     _cached_available = (vim.fn.executable(first) == 1)
@@ -153,11 +175,7 @@ local function style_to_hl(style)
   return "SuperMarkdownTableBorder"
 end
 
---- Render mermaid diagram code using termaid
---- @param mermaid_code string
---- @param opts table|nil
---- @return boolean ok, table result: { text_lines = table, virt_lines = table, is_styled = boolean }
-function M.render(mermaid_code, opts)
+local function build_args_and_key(mermaid_code, opts)
   opts = opts or {}
   local t_opts = (config.options.mermaid and config.options.mermaid.termaid) or {}
   local cmd_tbl = M.get_command()
@@ -213,15 +231,13 @@ function M.render(mermaid_code, opts)
   end
 
   local cache_key = vim.fn.sha256(table.concat(args, "\0") .. "\0" .. (mermaid_code or ""))
-  local cached = _render_cache[cache_key]
-  if cached then
-    return true, cached
-  end
+  return args, format, cache_key
+end
 
-  local res = vim.system(args, { stdin = mermaid_code }):wait(3500)
-  if res.code ~= 0 or not res.stdout or res.stdout == "" then
+local function parse_termaid_output(res, format, cache_key)
+  if not res or res.code ~= 0 or not res.stdout or res.stdout == "" then
     return false, {
-      error = res.stderr or "termaid returned non-zero status " .. tostring(res.code),
+      error = (res and res.stderr) or ("termaid returned non-zero status " .. tostring(res and res.code)),
     }
   end
 
@@ -253,12 +269,11 @@ function M.render(mermaid_code, opts)
       is_styled = true,
       raw_json = data,
     }
-    _render_cache[cache_key] = out
+    cache_put(cache_key, out)
     return true, out
   else
     -- Plain text output
     local text_lines = vim.split(res.stdout:gsub("\r\n", "\n"), "\n")
-    -- Strip trailing empty lines
     while #text_lines > 0 and text_lines[#text_lines] == "" do
       table.remove(text_lines)
     end
@@ -278,9 +293,66 @@ function M.render(mermaid_code, opts)
       text_lines = text_lines,
       is_styled = false,
     }
-    _render_cache[cache_key] = out
+    cache_put(cache_key, out)
     return true, out
   end
+end
+
+--- Return cached termaid output if already rendered (O(1), never spawns subprocess)
+function M.get_cached(mermaid_code, opts)
+  local _, _, cache_key = build_args_and_key(mermaid_code, opts)
+  return _render_cache[cache_key]
+end
+
+--- Render mermaid diagram code asynchronously via termaid with single-flight deduplication
+--- @param mermaid_code string
+--- @param opts table|nil
+--- @param cb fun(ok: boolean, result: table)
+function M.render_async(mermaid_code, opts, cb)
+  local args, format, cache_key = build_args_and_key(mermaid_code, opts)
+  local cached = _render_cache[cache_key]
+  if cached then
+    if cb then
+      vim.schedule(function()
+        pcall(cb, true, cached)
+      end)
+    end
+    return
+  end
+
+  if _render_inflight[cache_key] then
+    if cb then
+      table.insert(_render_inflight[cache_key], cb)
+    end
+    return
+  end
+  _render_inflight[cache_key] = cb and { cb } or {}
+
+  vim.system(args, { stdin = mermaid_code, timeout = 3500 }, function(res)
+    vim.schedule(function()
+      local ok, out = parse_termaid_output(res, format, cache_key)
+      local waiters = _render_inflight[cache_key] or {}
+      _render_inflight[cache_key] = nil
+      for _, w in ipairs(waiters) do
+        pcall(w, ok, out)
+      end
+    end)
+  end)
+end
+
+--- Render mermaid diagram code using termaid
+--- @param mermaid_code string
+--- @param opts table|nil
+--- @return boolean ok, table result: { text_lines = table, virt_lines = table, is_styled = boolean }
+function M.render(mermaid_code, opts)
+  local args, format, cache_key = build_args_and_key(mermaid_code, opts)
+  local cached = _render_cache[cache_key]
+  if cached then
+    return true, cached
+  end
+
+  local res = vim.system(args, { stdin = mermaid_code }):wait(3500)
+  return parse_termaid_output(res, format, cache_key)
 end
 
 return M

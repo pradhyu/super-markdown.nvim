@@ -152,19 +152,27 @@ function M.select_protocol(term_type, pref)
   return "kitty"
 end
 
---- Read width and height in pixels from a PNG file's IHDR header (pure Lua, zero dependencies)
+local png_dim_cache = {} -- png_path -> { mtime_key, w, h }
+local has_sent_kitty_graphics = false
+
+--- Read width and height in pixels from a PNG file's IHDR header (pure Lua, zero dependencies, mtime-cached)
 --- @param png_path string
 --- @return number|nil width, number|nil height
 function M.read_png_dimensions(png_path)
   if not png_path or png_path == "" then
     return nil, nil
   end
+  local mtime_key = nil
   local stat = vim.uv.fs_stat(png_path)
   if stat and stat.size and stat.size >= 24 then
-    local mtime_key = string.format("%d:%d:%d", stat.mtime and stat.mtime.sec or 0, stat.mtime and stat.mtime.nsec or 0, stat.size)
+    mtime_key = string.format("%d:%d:%d", stat.mtime and stat.mtime.sec or 0, stat.mtime and stat.mtime.nsec or 0, stat.size)
     local cached = png_cache[png_path]
     if cached and cached.mtime_key == mtime_key then
       return cached.px_w, cached.px_h
+    end
+    local dcached = png_dim_cache[png_path]
+    if dcached and dcached.mtime_key == mtime_key then
+      return dcached.w, dcached.h
     end
   end
   local f = io.open(png_path, "rb")
@@ -186,6 +194,9 @@ function M.read_png_dimensions(png_path)
   local height = ((b5 * 256 + b6) * 256 + b7) * 256 + b8
   if width <= 0 or height <= 0 then
     return nil, nil
+  end
+  if mtime_key then
+    png_dim_cache[png_path] = { mtime_key = mtime_key, w = width, h = height }
   end
   return width, height
 end
@@ -346,6 +357,10 @@ function M.write_tty(seq)
   return false
 end
 
+function M.has_active()
+  return has_sent_kitty_graphics or next(placements_by_buf) ~= nil or next(active_win_images) ~= nil
+end
+
 --- Ensure lifecycle autocmds are installed for re-syncing and cleaning up inline images
 local function ensure_autocmds()
   if autocmd_group then
@@ -356,6 +371,9 @@ local function ensure_autocmds()
   vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter" }, {
     group = autocmd_group,
     callback = function()
+      if next(placements_by_buf) == nil and next(active_win_images) == nil then
+        return
+      end
       local winid = vim.api.nvim_get_current_win()
       vim.schedule(function()
         if vim.api.nvim_win_is_valid(winid) then
@@ -368,6 +386,9 @@ local function ensure_autocmds()
   vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "VimResized" }, {
     group = autocmd_group,
     callback = function()
+      if next(placements_by_buf) == nil and next(active_win_images) == nil then
+        return
+      end
       vim.schedule(function()
         M.sync_all_windows()
       end)
@@ -377,6 +398,9 @@ local function ensure_autocmds()
   vim.api.nvim_create_autocmd({ "BufLeave", "BufHidden", "TabLeave" }, {
     group = autocmd_group,
     callback = function(ev)
+      if next(placements_by_buf) == nil and next(active_win_images) == nil then
+        return
+      end
       local winid = vim.api.nvim_get_current_win()
       M.clear_window(winid)
       if ev.event == "BufHidden" then
@@ -388,7 +412,9 @@ local function ensure_autocmds()
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
     group = autocmd_group,
     callback = function(ev)
-      M.clear_buffer(ev.buf)
+      if placements_by_buf[ev.buf] or next(active_win_images) ~= nil then
+        M.clear_buffer(ev.buf)
+      end
     end,
   })
 
@@ -396,7 +422,7 @@ local function ensure_autocmds()
     group = autocmd_group,
     callback = function(ev)
       local winid = tonumber(ev.match)
-      if winid then
+      if winid and active_win_images[winid] then
         M.clear_window(winid)
       end
     end,
@@ -458,14 +484,18 @@ function M.clear_buffer(bufnr)
 end
 
 --- Clear all terminal graphics across all buffers and windows
-function M.clear_all()
+--- @param force? boolean Force emitting terminal-wide Kitty delete even if no placements were tracked
+function M.clear_all(force)
+  local had_any = has_sent_kitty_graphics or next(placements_by_buf) ~= nil or next(active_win_images) ~= nil
   for winid, _ in pairs(active_win_images) do
     M.clear_window(winid)
   end
   placements_by_buf = {}
   active_win_images = {}
-  -- Always emit a terminal-wide Kitty delete-all so orphaned PNGs (e.g. after reload
-  -- or renderer switch to termaid/internal) are unconditionally removed from screen.
+  if not force and not had_any then
+    return
+  end
+  has_sent_kitty_graphics = false
   local supported, term_type = M.is_supported()
   if supported and M.select_protocol(term_type) == "kitty" then
     M.write_tty(M.build_kitty_delete(nil))
@@ -477,6 +507,7 @@ end
 --- @param placement table { png_path, anchor_lnum, row_offset, col_offset, cols, rows }
 --- @return number id
 function M.register_placement(bufnr, placement)
+  has_sent_kitty_graphics = true
   ensure_autocmds()
   next_image_id = next_image_id + 1
   if next_image_id > 60000 then

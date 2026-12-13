@@ -1234,7 +1234,7 @@ function M.refresh(force)
     local gfx_mod = require("super-markdown.mermaid.graphics")
     if active_renderer == "mmdc" then
       gfx_mod.sync_window(preview_win)
-    else
+    elseif gfx_mod.has_active and gfx_mod.has_active() then
       gfx_mod.clear_all()
     end
     return
@@ -1272,7 +1272,9 @@ function M.refresh(force)
   vim.api.nvim_buf_clear_namespace(preview_buf, NS_ID, 0, -1)
   local gfx_mod = require("super-markdown.mermaid.graphics")
   if active_renderer ~= "mmdc" then
-    gfx_mod.clear_all()
+    if gfx_mod.has_active and gfx_mod.has_active() then
+      gfx_mod.clear_all()
+    end
   else
     gfx_mod.clear_window(preview_win)
     gfx_mod.clear_buffer(preview_buf)

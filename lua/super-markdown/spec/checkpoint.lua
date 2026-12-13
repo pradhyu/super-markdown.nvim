@@ -237,17 +237,17 @@ end
 --- @param bufnr number
 --- @param analysis table result from analyzer.analyze(bufnr)
 --- @return table[] stale_sections
-function M.check_approval_drift(bufnr, analysis)
+function M.check_approval_drift(bufnr, analysis, preloaded_lines)
   local stale = {}
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr) and analysis and analysis.sections) then
     return stale
   end
   local rec = load_record(bufnr)
-  if not (rec and rec.approved_hashes) then
+  if not (rec and rec.approved_hashes and next(rec.approved_hashes) ~= nil) then
     return stale
   end
 
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local lines = preloaded_lines or vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   for _, sec in ipairs(analysis.sections) do
     local slug = M.slugify(sec.title)
     local saved = rec.approved_hashes[slug]

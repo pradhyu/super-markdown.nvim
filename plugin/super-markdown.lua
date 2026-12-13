@@ -248,7 +248,7 @@ end, {
         local opts = { "HEAD", "index", "merge-base", "checkpoint", "off" }
         local ok_df, spec_diff = pcall(require, "super-markdown.spec.diff")
         if ok_df and spec_diff.list_git_branches then
-          for _, br in ipairs(spec_diff.list_git_branches() or {}) do
+          for _, br in ipairs(spec_diff.list_git_branches(nil, { non_blocking = (#vim.api.nvim_list_uis() > 0) }) or {}) do
             table.insert(opts, br)
           end
         end

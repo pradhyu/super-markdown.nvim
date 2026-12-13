@@ -533,11 +533,28 @@ function M.setup_autocmds()
     return
   end
 
+  local last_cursor_sig = {} -- win -> "buf:lnum:topline:tick"
   augroup_id = vim.api.nvim_create_augroup("SuperMarkdownStickyHeaders", { clear = true })
   vim.api.nvim_create_autocmd({ "CursorMoved" }, {
     group = augroup_id,
     callback = function()
       local win = vim.api.nvim_get_current_win()
+      if not is_eligible_win(win) then
+        if active_floats[win] then
+          M.close_for_win(win)
+        end
+        last_cursor_sig[win] = nil
+        return
+      end
+      local buf = vim.api.nvim_win_get_buf(win)
+      local lnum = vim.api.nvim_win_get_cursor(win)[1]
+      local topline = vim.fn.line("w0")
+      local tick = vim.api.nvim_buf_get_changedtick(buf)
+      local sig = string.format("%d:%d:%d:%d", buf, lnum, topline, tick)
+      if last_cursor_sig[win] == sig then
+        return
+      end
+      last_cursor_sig[win] = sig
       M.update_win(win)
     end,
   })
@@ -549,19 +566,32 @@ function M.setup_autocmds()
         for k, _ in pairs(vim.v.event) do
           local wid = tonumber(k)
           if wid and vim.api.nvim_win_is_valid(wid) then
-            M.update_win(wid)
+            last_cursor_sig[wid] = nil
+            if is_eligible_win(wid) or active_floats[wid] then
+              M.update_win(wid)
+            end
             updated_any = true
           end
         end
       end
       if not updated_any then
-        M.update_win(vim.api.nvim_get_current_win())
+        local cur = vim.api.nvim_get_current_win()
+        last_cursor_sig[cur] = nil
+        if is_eligible_win(cur) or active_floats[cur] then
+          M.update_win(cur)
+        end
       end
     end,
   })
   vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter", "WinEnter", "FileType", "WinResized", "VimResized", "TabEnter" }, {
     group = augroup_id,
     callback = function()
+      -- Fast-exit when switching between non-markdown windows with no active sticky floats
+      local cur = vim.api.nvim_get_current_win()
+      if next(active_floats) == nil and not is_eligible_win(cur) then
+        return
+      end
+      last_cursor_sig = {}
       M.update_all()
     end,
   })
@@ -570,13 +600,18 @@ function M.setup_autocmds()
     callback = function(args)
       local win = tonumber(args.match)
       if win then
-        M.close_for_win(win)
-      end
-      vim.schedule(function()
-        if M.is_enabled() then
-          M.update_all()
+        last_cursor_sig[win] = nil
+        if active_floats[win] then
+          M.close_for_win(win)
         end
-      end)
+      end
+      if next(active_floats) ~= nil then
+        vim.schedule(function()
+          if M.is_enabled() then
+            M.update_all()
+          end
+        end)
+      end
     end,
   })
 end

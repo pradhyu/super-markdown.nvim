@@ -291,32 +291,43 @@ end
 --- Suppress snacks.image inline document rendering on managed markdown buffers
 --- Prevents duplicate Mermaid rendering (e.g. Termaid + snacks.image PNG) in LazyVim/Omarchy setups.
 --- @param bufnr number|nil
+local _snacks_disabled_global = false
+
 function M.suppress_snacks_image(bufnr)
   local m_opts = (config.options and config.options.mermaid) or {}
   if m_opts.disable_snacks_image == false then
     return
   end
 
-  -- 1. Disable snacks.image inline doc config if Snacks is already loaded
-  local snacks_global = rawget(_G, "Snacks")
-  local snacks_img = (type(snacks_global) == "table" and snacks_global.image)
-    or package.loaded["snacks.image"]
-  if type(snacks_img) == "table" then
-    local img_cfg = snacks_img.config or package.loaded["snacks.image.config"]
-    if type(img_cfg) == "table" and type(img_cfg.doc) == "table" then
-      img_cfg.doc.inline = false
-      img_cfg.doc.enabled = false
-    end
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr]._sm_snacks_suppressed then
+    return
   end
-  local snacks_cfg_mod = package.loaded["snacks.image.config"]
-  if type(snacks_cfg_mod) == "table" and type(snacks_cfg_mod.doc) == "table" then
-    snacks_cfg_mod.doc.inline = false
-    snacks_cfg_mod.doc.enabled = false
+
+  -- 1. Disable snacks.image inline doc config if Snacks is already loaded
+  if not _snacks_disabled_global then
+    local snacks_global = rawget(_G, "Snacks")
+    local snacks_img = (type(snacks_global) == "table" and snacks_global.image)
+      or package.loaded["snacks.image"]
+    if type(snacks_img) == "table" then
+      local img_cfg = snacks_img.config or package.loaded["snacks.image.config"]
+      if type(img_cfg) == "table" and type(img_cfg.doc) == "table" then
+        img_cfg.doc.inline = false
+        img_cfg.doc.enabled = false
+      end
+      _snacks_disabled_global = true
+    end
+    local snacks_cfg_mod = package.loaded["snacks.image.config"]
+    if type(snacks_cfg_mod) == "table" and type(snacks_cfg_mod.doc) == "table" then
+      snacks_cfg_mod.doc.inline = false
+      snacks_cfg_mod.doc.enabled = false
+      _snacks_disabled_global = true
+    end
   end
 
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
     return
   end
+  vim.b[bufnr]._sm_snacks_suppressed = true
 
   -- 2. Mark buffer as already handled so snacks.image.doc.attach(buf) skips it
   pcall(function()
@@ -374,17 +385,25 @@ function M.render_inline(bufnr, ns_id, opts)
   -- Always clear standalone mermaid namespace & active inline graphics so diagrams never duplicate
   pcall(vim.api.nvim_buf_clear_namespace, bufnr, NS_ID, 0, -1)
   graphics.clear_buffer(bufnr)
-  -- Also remove any previously placed mermaid badge/diagram extmarks across both namespaces
-  local other_ns = (ns_id ~= NS_ID) and ns_id or vim.api.nvim_create_namespace("super_markdown_render")
-  for idx_clear = 1, 64 do
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, other_ns, 900000 + idx_clear * 2)
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, other_ns, 900000 + idx_clear * 2 + 1)
+  -- Only delete individual mermaid mark IDs from the other namespace if we actually wrote to it previously
+  if ns_id == NS_ID then
+    local render_ns = vim.api.nvim_create_namespace("super_markdown_render")
+    if vim.b[bufnr]._sm_mermaid_in_render_ns then
+      for idx_clear = 1, (vim.b[bufnr]._sm_mermaid_count or 16) do
+        pcall(vim.api.nvim_buf_del_extmark, bufnr, render_ns, 900000 + idx_clear * 2)
+        pcall(vim.api.nvim_buf_del_extmark, bufnr, render_ns, 900000 + idx_clear * 2 + 1)
+      end
+      vim.b[bufnr]._sm_mermaid_in_render_ns = nil
+    end
+  else
+    vim.b[bufnr]._sm_mermaid_in_render_ns = true
   end
   if opts.enabled == false or opts.inline == false then return end
 
   local blocks = M.get_blocks(bufnr)
+  vim.b[bufnr]._sm_mermaid_count = #blocks
   local active_renderer = M.get_active_renderer()
-  if active_renderer ~= "mmdc" then
+  if active_renderer ~= "mmdc" and graphics.has_active and graphics.has_active() then
     graphics.clear_all()
   end
   local pp = package.loaded["super-markdown.preview_pane"]
@@ -454,12 +473,31 @@ function M.render_inline(bufnr, ns_id, opts)
       virt_lines = diagram_cache[cache_key]
       if not virt_lines then
         local rendered_ok = false
+        local async_pending = false
         if active_renderer == "termaid" then
           local t_opts = vim.tbl_deep_extend("force", config.options.mermaid.termaid or {}, opts.termaid or {})
-          local ok, t_res = termaid.render(code, t_opts)
-          if ok and t_res and t_res.virt_lines and #t_res.virt_lines > 0 then
-            virt_lines = t_res.virt_lines
+          local t_cached = termaid.get_cached and termaid.get_cached(code, t_opts) or nil
+          if t_cached and t_cached.virt_lines and #t_cached.virt_lines > 0 then
+            virt_lines = t_cached.virt_lines
             rendered_ok = true
+          elseif #vim.api.nvim_list_uis() > 0 and not opts.sync and termaid.render_async then
+            -- Interactive UI: never freeze editing for up to 3.5s; render instant pure-Lua ASCII placeholder
+            -- and swap in styled termaid output asynchronously once ready.
+            async_pending = true
+            termaid.render_async(code, t_opts, function(ok, t_res)
+              if ok and t_res and t_res.virt_lines and #t_res.virt_lines > 0 then
+                diagram_cache[cache_key] = t_res.virt_lines
+                if vim.api.nvim_buf_is_valid(bufnr) and M.get_active_renderer() == "termaid" then
+                  M.render_inline(bufnr, ns_id, opts)
+                end
+              end
+            end)
+          else
+            local ok, t_res = termaid.render(code, t_opts)
+            if ok and t_res and t_res.virt_lines and #t_res.virt_lines > 0 then
+              virt_lines = t_res.virt_lines
+              rendered_ok = true
+            end
           end
         end
 
@@ -476,7 +514,9 @@ function M.render_inline(bufnr, ns_id, opts)
             end
           end
         end
-        diagram_cache[cache_key] = virt_lines
+        if not async_pending then
+          diagram_cache[cache_key] = virt_lines
+        end
       end
     end
 

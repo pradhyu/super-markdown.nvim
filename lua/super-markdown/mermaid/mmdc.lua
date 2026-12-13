@@ -175,8 +175,19 @@ function M.resolve_output_dir(bufnr)
   return get_cache_dir(), false
 end
 
+local _hashes_cache = {} -- path -> { mtime_key, data }
+
 local function read_hashes(dir)
   local path = dir .. "/.hashes.json"
+  local uv = vim.uv or vim.loop
+  local st = uv and uv.fs_stat and uv.fs_stat(path)
+  local mtime_key = st and string.format("%d:%d:%d", st.mtime and st.mtime.sec or 0, st.mtime and st.mtime.nsec or 0, st.size or 0) or nil
+  if mtime_key then
+    local cached = _hashes_cache[path]
+    if cached and cached.mtime_key == mtime_key then
+      return cached.data
+    end
+  end
   local f = io.open(path, "r")
   if not f then
     return {}
@@ -184,7 +195,11 @@ local function read_hashes(dir)
   local raw = f:read("*a")
   f:close()
   local ok, data = pcall(vim.json.decode, raw or "")
-  return (ok and type(data) == "table") and data or {}
+  local tbl = (ok and type(data) == "table") and data or {}
+  if mtime_key then
+    _hashes_cache[path] = { mtime_key = mtime_key, data = tbl }
+  end
+  return tbl
 end
 
 local function write_hashes(dir, map)
@@ -197,6 +212,7 @@ local function write_hashes(dir, map)
   if f then
     f:write(encoded)
     f:close()
+    _hashes_cache[path] = nil
   end
 end
 
