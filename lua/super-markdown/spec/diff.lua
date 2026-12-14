@@ -5,6 +5,7 @@ local config = require("super-markdown.config")
 local M = {}
 
 local NS_DIFF = vim.api.nvim_create_namespace("super_markdown_spec_diff")
+local NS_SPLIT_ALIGN = vim.api.nvim_create_namespace("super_markdown_split_align")
 local DIFF_AUGROUP = vim.api.nvim_create_augroup("SuperMarkdownSpecDiffLive", { clear = true })
 
 local diff_states = {} -- bufnr -> { enabled = bool, show_inline_deleted = bool, base_ref = string, hunks = {}, stats = {} }
@@ -12,7 +13,45 @@ local live_refresh_timers = {} -- bufnr -> uv_timer
 local dash_win = nil
 local dash_buf = nil
 local split_sessions = {} -- tabpage -> { source_buf, source_win, base_buf, base_win, prev_tab }
+local saved_diffopt = nil
 local cache_generation = 0
+
+--- Configure Neovim's native diffopt for intelligent side-by-side alignment
+--- (histogram + indent-heuristic + linematch + inline:word), saving original diffopt for clean restore.
+--- @param ignore_ws? boolean
+local function apply_smart_split_diffopt(ignore_ws)
+  if saved_diffopt == nil then
+    saved_diffopt = vim.o.diffopt
+  end
+  local function join_opts(list)
+    local out = {}
+    for _, v in ipairs(list) do
+      table.insert(out, v)
+    end
+    if ignore_ws then
+      table.insert(out, "iwhite")
+    end
+    return table.concat(out, ",")
+  end
+  local candidates = {
+    join_opts({ "internal", "filler", "closeoff", "indent-heuristic", "algorithm:histogram", "linematch:60", "inline:word" }),
+    join_opts({ "internal", "filler", "closeoff", "indent-heuristic", "algorithm:histogram", "linematch:60" }),
+    join_opts({ "internal", "filler", "closeoff", "algorithm:histogram" }),
+  }
+  for _, opt_str in ipairs(candidates) do
+    if pcall(function() vim.o.diffopt = opt_str end) then
+      return
+    end
+  end
+end
+
+--- Restore original user diffopt once all side-by-side diff splits are closed
+local function restore_split_diffopt_if_idle()
+  if next(split_sessions) == nil and saved_diffopt ~= nil then
+    pcall(function() vim.o.diffopt = saved_diffopt end)
+    saved_diffopt = nil
+  end
+end
 
 function M.get_cache_generation()
   return cache_generation
@@ -242,8 +281,9 @@ end
 --- Fast C-level diff using Neovim's built-in vim.diff (histogram algorithm)
 --- @param old_lines string[]
 --- @param new_lines string[]
+--- @param opts? table { ignore_whitespace_change?: boolean }
 --- @return table hunks, table stats
-function M.diff_lines(old_lines, new_lines)
+function M.diff_lines(old_lines, new_lines, opts)
   if type(vim.diff) ~= "function" then
     return lua_line_diff(old_lines, new_lines)
   end
@@ -251,10 +291,20 @@ function M.diff_lines(old_lines, new_lines)
   local old_str = #old_lines > 0 and (table.concat(old_lines, "\n") .. "\n") or ""
   local new_str = #new_lines > 0 and (table.concat(new_lines, "\n") .. "\n") or ""
 
-  local ok, indices = pcall(vim.diff, old_str, new_str, {
+  local diff_opts = {
     result_type = "indices",
     algorithm = "histogram",
-  })
+    indent_heuristic = true,
+  }
+  if opts and opts.ignore_whitespace_change then
+    diff_opts.ignore_whitespace_change = true
+  end
+
+  local ok, indices = pcall(vim.diff, old_str, new_str, diff_opts)
+  if not ok or type(indices) ~= "table" then
+    diff_opts.indent_heuristic = nil
+    ok, indices = pcall(vim.diff, old_str, new_str, diff_opts)
+  end
   if not ok or type(indices) ~= "table" then
     return lua_line_diff(old_lines, new_lines)
   end
@@ -322,7 +372,21 @@ function M.diff_lines(old_lines, new_lines)
   return hunks, stats
 end
 
---- Tokenize a line into words, punctuation, and whitespace with 0-based byte spans
+--- Determine UTF-8 character byte length at byte position `pos`
+--- @param s string
+--- @param pos number
+--- @return number
+local function utf8_char_len(s, pos)
+  local b = s:byte(pos)
+  if not b then return 1 end
+  if b >= 0xF0 then return 4 end
+  if b >= 0xE0 then return 3 end
+  if b >= 0xC0 then return 2 end
+  return 1
+end
+
+--- Tokenize a line into words, punctuation/UTF-8 symbols, and whitespace with 0-based byte spans.
+--- Splits snake_case on `_` so identifier suffix changes highlight only the changed segment.
 --- @param line string
 --- @return table[] tokens ({ text, start_col, end_col })
 local function tokenize_words(line)
@@ -332,10 +396,11 @@ local function tokenize_words(line)
   while pos <= len do
     local s, e = line:find("^%s+", pos)
     if not s then
-      s, e = line:find("^[%w_]+", pos)
+      s, e = line:find("^[%w]+", pos)
     end
     if not s then
-      s, e = pos, pos
+      local clen = utf8_char_len(line, pos)
+      s, e = pos, math.min(len, pos + clen - 1)
     end
     table.insert(tokens, {
       text = line:sub(s, e),
@@ -345,6 +410,49 @@ local function tokenize_words(line)
     pos = e + 1
   end
   return tokens
+end
+
+--- Coalesce adjacent changed spans bridged only by tiny whitespace (<= 2 bytes) and
+--- trim redundant leading/trailing spaces on non-whitespace spans for crisp prose pills.
+--- @param line string
+--- @param spans table[]
+--- @return table[]
+local function refine_word_spans(line, spans)
+  if not spans or #spans == 0 then return {} end
+  local coalesced = {}
+  for _, sp in ipairs(spans) do
+    local s, e = sp[1], sp[2]
+    if e > s then
+      local last = coalesced[#coalesced]
+      if last then
+        local gap = line:sub(last[2] + 1, s)
+        if s <= last[2] or (#gap > 0 and #gap <= 2 and gap:match("^%s+$") ~= nil) then
+          last[2] = math.max(last[2], e)
+        else
+          table.insert(coalesced, { s, e })
+        end
+      else
+        table.insert(coalesced, { s, e })
+      end
+    end
+  end
+
+  local refined = {}
+  for _, sp in ipairs(coalesced) do
+    local s, e = sp[1], sp[2]
+    local seg = line:sub(s + 1, e)
+    -- Only trim outer whitespace if the span contains real non-whitespace content
+    if seg:find("%S") then
+      local lead = seg:match("^(%s+)")
+      if lead then s = s + #lead end
+      local trail = seg:match("(%s+)$")
+      if trail then e = e - #trail end
+    end
+    if e > s then
+      table.insert(refined, { s, e })
+    end
+  end
+  return refined
 end
 
 --- Compute word-level diff spans between an old line and a new line.
@@ -387,7 +495,10 @@ function M.compute_word_diff(old_line, new_line)
 
     local a_str = #old_texts > 0 and (table.concat(old_texts, "\n") .. "\n") or ""
     local b_str = #new_texts > 0 and (table.concat(new_texts, "\n") .. "\n") or ""
-    local ok, indices = pcall(vim.diff, a_str, b_str, { result_type = "indices" })
+    local ok, indices = pcall(vim.diff, a_str, b_str, { result_type = "indices", algorithm = "histogram" })
+    if not ok or type(indices) ~= "table" then
+      ok, indices = pcall(vim.diff, a_str, b_str, { result_type = "indices" })
+    end
     if ok and type(indices) == "table" then
       for _, idx in ipairs(indices) do
         local sa, ca, sb, cb = idx[1], idx[2], idx[3], idx[4]
@@ -406,7 +517,10 @@ function M.compute_word_diff(old_line, new_line)
           end
         end
       end
-      return { old_spans = old_spans, new_spans = new_spans }
+      return {
+        old_spans = refine_word_spans(old_line, old_spans),
+        new_spans = refine_word_spans(new_line, new_spans),
+      }
     end
   end
 
@@ -426,7 +540,10 @@ function M.compute_word_diff(old_line, new_line)
   if prefix + 1 <= #new_toks - suffix then
     merge_span(new_spans, new_toks[prefix + 1].start_col, new_toks[#new_toks - suffix].end_col)
   end
-  return { old_spans = old_spans, new_spans = new_spans }
+  return {
+    old_spans = refine_word_spans(old_line, old_spans),
+    new_spans = refine_word_spans(new_line, new_spans),
+  }
 end
 
 --- Build virtual-line chunks for an old/deleted line with optional word-diff strikethrough highlights
@@ -461,98 +578,535 @@ local function build_ghost_line_chunks(prefix, text, word_spans)
   return chunks
 end
 
---- Compute token-level Jaccard similarity (0.0 - 1.0) between two lines for smart word-diff pairing
+--- Compute hybrid similarity (0.0 - 1.0) combining multiset word-token Dice and character bigram Dice.
+--- Handles wording edits, typo fixes (e.g. '# Configuraton' -> '# Configuration'), table cells, and
+--- short lines while keeping unrelated replacements cleanly separated.
 --- @param a string
 --- @param b string
 --- @return number
 local function line_similarity(a, b)
   if not a or not b then return 0 end
   if a == b then return 1 end
-  local set_a, count_a = {}, 0
-  for w in a:lower():gmatch("[%w_]+") do
-    if not set_a[w] then
-      set_a[w] = true
-      count_a = count_a + 1
+
+  local ta = vim.trim(a)
+  local tb = vim.trim(b)
+  if ta == "" or tb == "" then return 0 end
+  if ta == tb then return 0.98 end
+
+  -- Structural guard: don't falsely pair a heading with a non-heading prose line
+  local a_head = ta:match("^#+%s") ~= nil
+  local b_head = tb:match("^#+%s") ~= nil
+  local struct_mult = (a_head ~= b_head) and 0.65 or 1.0
+
+  local la = ta:lower()
+  local lb = tb:lower()
+
+  -- 1. Multiset token Dice similarity
+  local tok_a, count_a = {}, 0
+  for w in la:gmatch("[%w]+") do
+    tok_a[w] = (tok_a[w] or 0) + 1
+    count_a = count_a + 1
+  end
+  local count_b, inter_tok = 0, 0
+  for w in lb:gmatch("[%w]+") do
+    count_b = count_b + 1
+    if tok_a[w] and tok_a[w] > 0 then
+      tok_a[w] = tok_a[w] - 1
+      inter_tok = inter_tok + 1
     end
   end
-  local set_b, count_b, inter = {}, 0, 0
-  for w in b:lower():gmatch("[%w_]+") do
-    if not set_b[w] then
-      set_b[w] = true
-      count_b = count_b + 1
-      if set_a[w] then
-        inter = inter + 1
+  local token_dice = (count_a + count_b) > 0 and ((2 * inter_tok) / (count_a + count_b)) or 0
+
+  -- 2. Character bigram Dice similarity (capped at 320 bytes for speed)
+  local sa = #la > 320 and la:sub(1, 320) or la
+  local sb = #lb > 320 and lb:sub(1, 320) or lb
+  local bigram_dice = 0
+  if #sa >= 2 and #sb >= 2 then
+    local bg_a = {}
+    local n_a = #sa - 1
+    for i = 1, n_a do
+      local bg = sa:sub(i, i + 1)
+      bg_a[bg] = (bg_a[bg] or 0) + 1
+    end
+    local n_b = #sb - 1
+    local inter_bg = 0
+    for i = 1, n_b do
+      local bg = sb:sub(i, i + 1)
+      if bg_a[bg] and bg_a[bg] > 0 then
+        bg_a[bg] = bg_a[bg] - 1
+        inter_bg = inter_bg + 1
+      end
+    end
+    bigram_dice = (2 * inter_bg) / (n_a + n_b)
+  end
+
+  local combined = math.max(token_dice, 0.45 * token_dice + 0.55 * bigram_dice)
+  return math.min(1.0, combined * struct_mult)
+end
+
+--- Check whether a line is plain prose eligible for paragraph-reflow word diffing
+--- @param line string
+--- @return boolean
+local function is_reflow_prose_line(line)
+  if not line then return false end
+  local t = vim.trim(line)
+  if t == "" then return false end
+  if t:match("^#+%s") then return false end
+  if t:match("^[-*+]%s") then return false end
+  if t:match("^%d+%.%s") then return false end
+  if t:match("^|") then return false end
+  if t:match("^```") or t:match("^~~~") then return false end
+  if t:match("^>") then return false end
+  if t:match("^[-*_][-*_%s]+$") then return false end
+  return true
+end
+
+--- Compute flattened cross-line word diff for a reflowed prose paragraph.
+--- Returns { old_wd = { [oi] = { old_spans = ... } }, new_wd = { [ni] = { new_spans = ... } }, changed_tokens = n, total_tokens = m }
+--- @param old_lines string[]
+--- @param new_lines string[]
+--- @return table|nil
+local function compute_reflow_word_diff(old_lines, new_lines)
+  if type(vim.diff) ~= "function" then return nil end
+
+  local old_flat, new_flat = {}, {}
+  local old_texts, new_texts = {}, {}
+  for oi, line in ipairs(old_lines) do
+    for _, tok in ipairs(tokenize_words(line)) do
+      if not tok.text:match("^%s+$") then
+        table.insert(old_flat, { line_idx = oi, start_col = tok.start_col, end_col = tok.end_col, text = tok.text })
+        table.insert(old_texts, tok.text)
       end
     end
   end
-  local union = count_a + count_b - inter
-  if union == 0 then return 0 end
-  return inter / union
+  for ni, line in ipairs(new_lines) do
+    for _, tok in ipairs(tokenize_words(line)) do
+      if not tok.text:match("^%s+$") then
+        table.insert(new_flat, { line_idx = ni, start_col = tok.start_col, end_col = tok.end_col, text = tok.text })
+        table.insert(new_texts, tok.text)
+      end
+    end
+  end
+
+  if #old_flat == 0 or #new_flat == 0 or #old_flat > 1200 or #new_flat > 1200 then
+    return nil
+  end
+
+  local a_str = table.concat(old_texts, "\n") .. "\n"
+  local b_str = table.concat(new_texts, "\n") .. "\n"
+  local ok, indices = pcall(vim.diff, a_str, b_str, { result_type = "indices", algorithm = "histogram" })
+  if not ok or type(indices) ~= "table" then
+    ok, indices = pcall(vim.diff, a_str, b_str, { result_type = "indices" })
+  end
+  if not ok or type(indices) ~= "table" then return nil end
+
+  local old_spans_by_line = {}
+  local new_spans_by_line = {}
+  local changed_tokens = 0
+
+  local function add_tok_span(by_line, tok)
+    local list = by_line[tok.line_idx]
+    if not list then
+      list = {}
+      by_line[tok.line_idx] = list
+    end
+    local last = list[#list]
+    if last and last[2] == tok.start_col then
+      last[2] = tok.end_col
+    else
+      table.insert(list, { tok.start_col, tok.end_col })
+    end
+  end
+
+  for _, idx in ipairs(indices) do
+    local sa, ca, sb, cb = idx[1], idx[2], idx[3], idx[4]
+    changed_tokens = changed_tokens + ca + cb
+    for i = sa, sa + ca - 1 do
+      if old_flat[i] then add_tok_span(old_spans_by_line, old_flat[i]) end
+    end
+    for i = sb, sb + cb - 1 do
+      if new_flat[i] then add_tok_span(new_spans_by_line, new_flat[i]) end
+    end
+  end
+
+  local old_wd, new_wd = {}, {}
+  for oi = 1, #old_lines do
+    old_wd[oi] = {
+      old_spans = refine_word_spans(old_lines[oi], old_spans_by_line[oi] or {}),
+      new_spans = {},
+    }
+  end
+  for ni = 1, #new_lines do
+    new_wd[ni] = {
+      old_spans = {},
+      new_spans = refine_word_spans(new_lines[ni], new_spans_by_line[ni] or {}),
+    }
+  end
+
+  return {
+    old_wd = old_wd,
+    new_wd = new_wd,
+    changed_tokens = changed_tokens,
+    total_tokens = #old_flat + #new_flat,
+  }
 end
 
---- Pair old_lines and new_lines in a change hunk by similarity so inserted bullets or reflowed
---- paragraphs do not produce noisy cross-paired word diffs.
---- Returns { old_wd = { [old_idx] = wd }, new_wd = { [new_idx] = wd } }
+--- Pair old_lines and new_lines in a change hunk using monotonic optimal DP alignment + prose reflow detection.
+--- Classifies every old/new line inside a change hunk as:
+---   - "change" (paired in-place wording edit)
+---   - "reflow" (multi-line reflowed prose paragraph with cross-line word diff)
+---   - "delete" (unpaired old line inside a mixed change hunk)
+---   - "add"    (unpaired new line inside a mixed change hunk)
 --- @param old_lines string[]
 --- @param new_lines string[]
 --- @return table
 function M.pair_word_diffs(old_lines, new_lines)
   local old_wd = {}
   local new_wd = {}
+  local old_kind = {}
+  local new_kind = {}
+  local pairs_list = {}
   local o_len = #(old_lines or {})
   local n_len = #(new_lines or {})
+
+  for oi = 1, o_len do old_kind[oi] = "delete" end
+  for ni = 1, n_len do new_kind[ni] = "add" end
+
   if o_len == 0 or n_len == 0 then
-    return { old_wd = old_wd, new_wd = new_wd }
+    return {
+      old_wd = old_wd,
+      new_wd = new_wd,
+      old_kind = old_kind,
+      new_kind = new_kind,
+      pairs = pairs_list,
+      reflow = false,
+      modified_count = 0,
+      added_count = n_len,
+      deleted_count = o_len,
+    }
   end
 
+  -- Fast path: 1-to-1 line comparison
   if o_len == 1 and n_len == 1 then
-    local wd = M.compute_word_diff(old_lines[1], new_lines[1])
-    old_wd[1] = wd
-    new_wd[1] = wd
-    return { old_wd = old_wd, new_wd = new_wd }
+    local sim = line_similarity(old_lines[1], new_lines[1])
+    if sim >= 0.28 then
+      local wd = M.compute_word_diff(old_lines[1], new_lines[1])
+      old_wd[1] = wd
+      new_wd[1] = wd
+      old_kind[1] = "change"
+      new_kind[1] = "change"
+      table.insert(pairs_list, { oi = 1, ni = 1, sim = sim })
+      return {
+        old_wd = old_wd,
+        new_wd = new_wd,
+        old_kind = old_kind,
+        new_kind = new_kind,
+        pairs = pairs_list,
+        reflow = false,
+        modified_count = 1,
+        added_count = 0,
+        deleted_count = 0,
+      }
+    end
+    return {
+      old_wd = old_wd,
+      new_wd = new_wd,
+      old_kind = old_kind,
+      new_kind = new_kind,
+      pairs = pairs_list,
+      reflow = false,
+      modified_count = 0,
+      added_count = 1,
+      deleted_count = 1,
+    }
   end
 
-  -- Limit quadratic pairing for huge hunks
-  if o_len > 40 or n_len > 40 then
-    local paired = math.min(o_len, n_len)
-    for i = 1, paired do
-      if line_similarity(old_lines[i], new_lines[i]) >= 0.25 then
-        local wd = M.compute_word_diff(old_lines[i], new_lines[i])
-        old_wd[i] = wd
-        new_wd[i] = wd
+  local SIM_THRESHOLD = 0.32
+
+  -- Monotonic optimal alignment (Needleman-Wunsch DP) so paired lines never cross visually
+  if o_len <= 60 and n_len <= 60 then
+    local sim_mat = {}
+    for oi = 1, o_len do
+      sim_mat[oi] = {}
+      for ni = 1, n_len do
+        sim_mat[oi][ni] = line_similarity(old_lines[oi], new_lines[ni])
       end
     end
-    return { old_wd = old_wd, new_wd = new_wd }
-  end
 
-  -- Greedy best-match pairing preserving monotonic preference on ties
-  local used_old = {}
-  local used_new = {}
-  local candidates = {}
-  for oi = 1, o_len do
+    local dp = {}
+    local bt = {} -- 1 = skip old, 2 = skip new, 3 = pair (oi, ni)
+    for oi = 0, o_len do
+      dp[oi] = {}
+      bt[oi] = {}
+      dp[oi][0] = 0
+      bt[oi][0] = 1
+    end
     for ni = 1, n_len do
-      local sim = line_similarity(old_lines[oi], new_lines[ni])
-      if sim >= 0.25 then
-        table.insert(candidates, { oi = oi, ni = ni, sim = sim, dist = math.abs(oi - ni) })
+      dp[0][ni] = 0
+      bt[0][ni] = 2
+    end
+
+    local denom = math.max(o_len, n_len, 1)
+    for oi = 1, o_len do
+      for ni = 1, n_len do
+        local best = dp[oi - 1][ni]
+        local dir = 1
+        if dp[oi][ni - 1] > best then
+          best = dp[oi][ni - 1]
+          dir = 2
+        end
+        local s = sim_mat[oi][ni]
+        if s >= SIM_THRESHOLD then
+          -- Tiny proximity preference breaks exact ties in favor of nearby rows
+          local prox = (1.0 - (math.abs(oi - ni) / denom)) * 0.001
+          local diag = dp[oi - 1][ni - 1] + s + prox
+          if diag > best then
+            best = diag
+            dir = 3
+          end
+        end
+        dp[oi][ni] = best
+        bt[oi][ni] = dir
+      end
+    end
+
+    local oi, ni = o_len, n_len
+    while oi > 0 and ni > 0 do
+      local d = bt[oi][ni]
+      if d == 3 then
+        table.insert(pairs_list, 1, { oi = oi, ni = ni, sim = sim_mat[oi][ni] })
+        oi = oi - 1
+        ni = ni - 1
+      elseif d == 1 then
+        oi = oi - 1
+      else
+        ni = ni - 1
+      end
+    end
+  else
+    -- Bounded monotonic scan for very large hunks (> 60 lines)
+    local next_ni = 1
+    for oi = 1, o_len do
+      local best_ni, best_sim = nil, SIM_THRESHOLD
+      local limit_ni = math.min(n_len, next_ni + 12)
+      for ni = next_ni, limit_ni do
+        local s = line_similarity(old_lines[oi], new_lines[ni])
+        if s >= best_sim then
+          best_sim = s
+          best_ni = ni
+        end
+      end
+      if best_ni then
+        table.insert(pairs_list, { oi = oi, ni = best_ni, sim = best_sim })
+        next_ni = best_ni + 1
       end
     end
   end
-  table.sort(candidates, function(x, y)
-    if x.sim ~= y.sim then return x.sim > y.sim end
-    return x.dist < y.dist
-  end)
 
-  for _, c in ipairs(candidates) do
-    if not used_old[c.oi] and not used_new[c.ni] then
-      used_old[c.oi] = true
-      used_new[c.ni] = true
-      local wd = M.compute_word_diff(old_lines[c.oi], new_lines[c.ni])
-      old_wd[c.oi] = wd
-      new_wd[c.ni] = wd
+  for _, p in ipairs(pairs_list) do
+    local wd = M.compute_word_diff(old_lines[p.oi], new_lines[p.ni])
+    old_wd[p.oi] = wd
+    new_wd[p.ni] = wd
+    old_kind[p.oi] = "change"
+    new_kind[p.ni] = "change"
+  end
+
+  -- Prose reflow detection: when a contiguous plain prose block is re-wrapped across line boundaries
+  -- with only a few wording changes, cross-line token diffing is dramatically cleaner than line-by-line!
+  if (o_len + n_len) >= 3 and o_len <= 40 and n_len <= 40 then
+    local all_prose = true
+    for oi = 1, o_len do
+      if not is_reflow_prose_line(old_lines[oi]) then all_prose = false; break end
+    end
+    if all_prose then
+      for ni = 1, n_len do
+        if not is_reflow_prose_line(new_lines[ni]) then all_prose = false; break end
+      end
+    end
+    if all_prose then
+      local flat_old = table.concat(old_lines, " ")
+      local flat_new = table.concat(new_lines, " ")
+      local flat_sim = line_similarity(flat_old, flat_new)
+      if flat_sim >= 0.55 then
+        local has_unpaired = (#pairs_list < o_len) or (#pairs_list < n_len)
+        local line_changed_chars = 0
+        local total_chars = #flat_old + #flat_new
+        for oi = 1, o_len do
+          if old_wd[oi] then
+            for _, sp in ipairs(old_wd[oi].old_spans or {}) do
+              line_changed_chars = line_changed_chars + (sp[2] - sp[1])
+            end
+          else
+            line_changed_chars = line_changed_chars + #old_lines[oi]
+          end
+        end
+        for ni = 1, n_len do
+          if new_wd[ni] then
+            for _, sp in ipairs(new_wd[ni].new_spans or {}) do
+              line_changed_chars = line_changed_chars + (sp[2] - sp[1])
+            end
+          else
+            line_changed_chars = line_changed_chars + #new_lines[ni]
+          end
+        end
+
+        local reflow_res = compute_reflow_word_diff(old_lines, new_lines)
+        if reflow_res and reflow_res.total_tokens > 0 then
+          local reflow_changed_chars = 0
+          for oi = 1, o_len do
+            for _, sp in ipairs((reflow_res.old_wd[oi] and reflow_res.old_wd[oi].old_spans) or {}) do
+              reflow_changed_chars = reflow_changed_chars + (sp[2] - sp[1])
+            end
+          end
+          for ni = 1, n_len do
+            for _, sp in ipairs((reflow_res.new_wd[ni] and reflow_res.new_wd[ni].new_spans) or {}) do
+              reflow_changed_chars = reflow_changed_chars + (sp[2] - sp[1])
+            end
+          end
+
+          local reflow_ratio = reflow_res.changed_tokens / reflow_res.total_tokens
+          -- Activate reflow mode if it significantly reduces diff noise (at least 25% fewer changed chars)
+          if reflow_ratio <= 0.45 and (has_unpaired or line_changed_chars > total_chars * 0.12)
+            and reflow_changed_chars < line_changed_chars * 0.75 then
+            for oi = 1, o_len do old_kind[oi] = "reflow" end
+            for ni = 1, n_len do new_kind[ni] = "reflow" end
+            return {
+              old_wd = reflow_res.old_wd,
+              new_wd = reflow_res.new_wd,
+              old_kind = old_kind,
+              new_kind = new_kind,
+              pairs = pairs_list,
+              reflow = true,
+              modified_count = math.max(o_len, n_len),
+              added_count = 0,
+              deleted_count = 0,
+            }
+          end
+        end
+      end
     end
   end
 
-  return { old_wd = old_wd, new_wd = new_wd }
+  local mod_cnt = #pairs_list
+  local del_cnt = o_len - mod_cnt
+  local add_cnt = n_len - mod_cnt
+  return {
+    old_wd = old_wd,
+    new_wd = new_wd,
+    old_kind = old_kind,
+    new_kind = new_kind,
+    pairs = pairs_list,
+    reflow = false,
+    modified_count = mod_cnt,
+    added_count = add_cnt,
+    deleted_count = del_cnt,
+  }
+end
+
+--- Check whether a normalized line is substantial enough to be flagged as "moved" across hunks
+--- @param trimmed string
+--- @return boolean
+local function is_movable_line(trimmed)
+  if #trimmed < 12 then return false end
+  if trimmed:match("^[-*_=%s]+$") then return false end
+  if trimmed:match("^```") or trimmed:match("^~~~") then return false end
+  if trimmed:match("^|%s*[-:]+%s*|") then return false end
+  return true
+end
+
+--- Analyze all hunks intelligently:
+---   1. Sub-hunk line pairing & prose reflow detection inside every `change` hunk.
+---   2. Cross-hunk moved-line detection (1-to-1 normalized matching between pure deleted and pure added lines).
+---   3. Accurate semantic counts: { added, modified, deleted, moved }.
+--- @param hunks table[]
+--- @return table analysis { per_hunk = table[], moved_old = table<number, number>, moved_new = table<number, number>, stats = table }
+function M.analyze_hunks(hunks)
+  local per_hunk = {}
+  local del_buckets = {} -- normalized -> { { hunk_idx, rel_idx, abs_line }, ... }
+  local add_entries = {} -- { { norm, hunk_idx, rel_idx, abs_line }, ... }
+  local moved_old = {} -- [1-based old abs line] = 1-based new abs line
+  local moved_new = {} -- [1-based new abs line] = 1-based old abs line
+
+  local stats = { added = 0, modified = 0, deleted = 0, moved = 0 }
+
+  for hi, h in ipairs(hunks or {}) do
+    if h.type == "change" then
+      local paired = M.pair_word_diffs(h.old_lines, h.new_lines)
+      per_hunk[hi] = paired
+      stats.modified = stats.modified + paired.modified_count
+      stats.added = stats.added + paired.added_count
+      stats.deleted = stats.deleted + paired.deleted_count
+
+      -- Collect unpaired deleted/added lines inside mixed change hunks for move detection
+      local o_base = h.old_start or 1
+      for oi, line in ipairs(h.old_lines or {}) do
+        if paired.old_kind[oi] == "delete" then
+          local norm = vim.trim(line)
+          if is_movable_line(norm) then
+            del_buckets[norm] = del_buckets[norm] or {}
+            table.insert(del_buckets[norm], { hunk_idx = hi, rel_idx = oi, abs_line = o_base + oi - 1 })
+          end
+        end
+      end
+      local n_base = h.start_line or 1
+      for ni, line in ipairs(h.new_lines or {}) do
+        if paired.new_kind[ni] == "add" then
+          local norm = vim.trim(line)
+          if is_movable_line(norm) then
+            table.insert(add_entries, { norm = norm, hunk_idx = hi, rel_idx = ni, abs_line = n_base + ni - 1 })
+          end
+        end
+      end
+    elseif h.type == "delete" then
+      stats.deleted = stats.deleted + (h.old_count or #(h.old_lines or {}))
+      local o_base = h.old_start or 1
+      for oi, line in ipairs(h.old_lines or {}) do
+        local norm = vim.trim(line)
+        if is_movable_line(norm) then
+          del_buckets[norm] = del_buckets[norm] or {}
+          table.insert(del_buckets[norm], { hunk_idx = hi, rel_idx = oi, abs_line = o_base + oi - 1 })
+        end
+      end
+    elseif h.type == "add" then
+      stats.added = stats.added + (h.new_count or #(h.new_lines or {}))
+      local n_base = h.start_line or 1
+      for ni, line in ipairs(h.new_lines or {}) do
+        local norm = vim.trim(line)
+        if is_movable_line(norm) then
+          table.insert(add_entries, { norm = norm, hunk_idx = hi, rel_idx = ni, abs_line = n_base + ni - 1 })
+        end
+      end
+    end
+  end
+
+  -- Match deleted lines against added lines across distinct hunks (or distant rows)
+  for _, add_e in ipairs(add_entries) do
+    local bucket = del_buckets[add_e.norm]
+    if bucket and #bucket > 0 then
+      local best_idx = nil
+      for bi, del_e in ipairs(bucket) do
+        if del_e.hunk_idx ~= add_e.hunk_idx then
+          best_idx = bi
+          break
+        end
+      end
+      if best_idx then
+        local del_e = table.remove(bucket, best_idx)
+        moved_old[del_e.abs_line] = add_e.abs_line
+        moved_new[add_e.abs_line] = del_e.abs_line
+        stats.moved = stats.moved + 1
+        stats.deleted = math.max(0, stats.deleted - 1)
+        stats.added = math.max(0, stats.added - 1)
+      end
+    end
+  end
+
+  return {
+    per_hunk = per_hunk,
+    moved_old = moved_old,
+    moved_new = moved_new,
+    stats = stats,
+  }
 end
 
 local git_file_cache = {} -- file_path -> { is_git = bool, dir = string, root = string, git_dir = string|nil, rel_path = string, tracked = bool }
@@ -1184,19 +1738,12 @@ function M.get_section_diffs(bufnr, base_ref)
   return sec_diffs
 end
 
---- Internal helper to render diff extmarks into any target buffer (source or preview pane)
---- @param source_buf number
---- @param target_buf number
---- @param hunks table[]
---- @param cfg table
---- @param show_inline_deleted boolean
---- @param analysis table|nil
---- @param mermaid_ranges table[]|nil
---- Apply red delete/old-line highlights to the read-only left base buffer in side-by-side diff
+--- Apply intelligent 4-state highlights (deleted / in-place changed / moved) to the read-only left base buffer in side-by-side diff
 --- @param base_buf number
 --- @param hunks table[]
 --- @param cfg table
-local function apply_base_split_extmarks(base_buf, hunks, cfg)
+--- @param hunk_analysis? table
+local function apply_base_split_extmarks(base_buf, hunks, cfg, hunk_analysis)
   if not (base_buf and vim.api.nvim_buf_is_valid(base_buf)) then return end
   pcall(vim.api.nvim_buf_clear_namespace, base_buf, NS_DIFF, 0, -1)
   if not hunks or #hunks == 0 then return end
@@ -1204,132 +1751,210 @@ local function apply_base_split_extmarks(base_buf, hunks, cfg)
   local line_count = vim.api.nvim_buf_line_count(base_buf)
   if line_count == 0 then return end
 
-  for _, h in ipairs(hunks) do
+  hunk_analysis = hunk_analysis or M.analyze_hunks(hunks)
+  local moved_old = hunk_analysis.moved_old or {}
+
+  for hi, h in ipairs(hunks) do
     if (h.type == "delete" or h.type == "change") and (h.old_count or 0) > 0 and h.old_start then
       local s_line = math.min(math.max(0, h.old_start - 1), line_count - 1)
       local e_line = math.min(math.max(s_line, h.old_start + h.old_count - 2), line_count - 1)
-      local paired = { old_wd = {} }
-      if h.type == "change" and cfg.word_diff then
-        paired = M.pair_word_diffs(h.old_lines, h.new_lines)
-      end
+      local paired = (h.type == "change") and (hunk_analysis.per_hunk[hi] or M.pair_word_diffs(h.old_lines, h.new_lines)) or nil
 
+      local moved_badge_done = false
       for l = s_line, e_line do
-        local ext_opts = {
-          sign_text = "▎-",
-          sign_hl_group = "SuperMarkdownDiffSignDelete",
-          priority = 130,
-        }
-        if cfg.line_highlights ~= false then
-          ext_opts.line_hl_group = "SuperMarkdownDiffSplitDelLine"
-        end
-        pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, ext_opts)
-
         local rel_idx = (l - s_line) + 1
-        local wd = paired.old_wd and paired.old_wd[rel_idx]
-        if wd and wd.old_spans and #wd.old_spans > 0 then
-          local buf_line = vim.api.nvim_buf_get_lines(base_buf, l, l + 1, false)[1] or ""
-          local blen = #buf_line
-          for _, span in ipairs(wd.old_spans) do
-            local sc = math.min(span[1], blen)
-            local ec = math.min(span[2], blen)
-            if ec > sc then
-              pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, sc, {
-                end_col = ec,
-                hl_group = "SuperMarkdownDiffSplitDelWord",
-                priority = 140,
-              })
+        local abs_old_line = h.old_start + rel_idx - 1
+        local moved_to = moved_old[abs_old_line]
+        local kind = (paired and paired.old_kind and paired.old_kind[rel_idx]) or "delete"
+
+        local ext_opts = { priority = 130 }
+        if moved_to then
+          ext_opts.sign_text = "⇄ "
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignMove"
+          if cfg.line_highlights ~= false then
+            ext_opts.line_hl_group = "SuperMarkdownDiffSplitMoveLine"
+          end
+          pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, ext_opts)
+          if not moved_badge_done then
+            moved_badge_done = true
+            pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, {
+              virt_text = { { string.format(" ⇄ L%d ", moved_to), "SuperMarkdownDiffBadgeMove" } },
+              virt_text_pos = "eol",
+              priority = 135,
+            })
+          end
+        elseif h.type == "change" and (kind == "change" or kind == "reflow") then
+          -- In-place wording edit: calm subtle change background + crisp red highlights ONLY on changed words
+          ext_opts.sign_text = "~ "
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignChange"
+          if cfg.line_highlights ~= false then
+            ext_opts.line_hl_group = "SuperMarkdownDiffSplitChangeLine"
+          end
+          pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, ext_opts)
+
+          if cfg.word_diff ~= false then
+            local wd = paired and paired.old_wd and paired.old_wd[rel_idx]
+            if wd and wd.old_spans and #wd.old_spans > 0 then
+              local buf_line = vim.api.nvim_buf_get_lines(base_buf, l, l + 1, false)[1] or ""
+              local blen = #buf_line
+              for _, span in ipairs(wd.old_spans) do
+                local sc = math.min(span[1], blen)
+                local ec = math.min(span[2], blen)
+                if ec > sc then
+                  pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, sc, {
+                    end_col = ec,
+                    hl_group = "SuperMarkdownDiffSplitChangeOldWord",
+                    priority = 140,
+                  })
+                end
+              end
             end
           end
+        else
+          -- Pure deleted line (or unpaired deleted line in a mixed hunk / unrelated replacement)
+          ext_opts.sign_text = "- "
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignDelete"
+          if cfg.line_highlights ~= false then
+            ext_opts.line_hl_group = "SuperMarkdownDiffSplitDelLine"
+          end
+          pcall(vim.api.nvim_buf_set_extmark, base_buf, NS_DIFF, l, 0, ext_opts)
         end
       end
     end
   end
 end
 
-local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inline_deleted, analysis, mermaid_ranges, split_green_mode)
+--- Internal helper to render diff extmarks into any target buffer (source, split right pane, or preview pane)
+local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inline_deleted, analysis, mermaid_ranges, split_mode, hunk_analysis)
   pcall(vim.api.nvim_buf_clear_namespace, target_buf, NS_DIFF, 0, -1)
   if #hunks == 0 then return end
 
   local line_count = vim.api.nvim_buf_line_count(target_buf)
   local max_ghost = cfg.max_ghost_lines
+  hunk_analysis = hunk_analysis or M.analyze_hunks(hunks)
+  local moved_new = hunk_analysis.moved_new or {}
 
-  for _, h in ipairs(hunks) do
+  for hi, h in ipairs(hunks) do
     local s_line = math.min(math.max(0, h.start_line - 1), math.max(0, line_count - 1))
     local e_line = math.min(math.max(s_line, h.end_line - 1), math.max(0, line_count - 1))
     local sem = M.classify_hunk(h, analysis, mermaid_ranges)
     local sem_tag = (sem.category ~= "PROSE") and string.format(" [%s %s]", sem.icon, sem.label) or ""
 
     if h.type == "add" then
+      local all_moved = split_mode == true
+      local first_moved_from = nil
       for l = s_line, e_line do
-        local ext_opts = {
-          sign_text = "▎+",
-          sign_hl_group = "SuperMarkdownDiffSignAdd",
-          priority = 130,
-        }
-        if cfg.line_highlights then
-          ext_opts.line_hl_group = "SuperMarkdownDiffAddLine"
+        local abs_new_line = (h.start_line or 1) + (l - s_line)
+        local moved_from = split_mode and moved_new[abs_new_line] or nil
+        if moved_from then
+          first_moved_from = first_moved_from or moved_from
+        else
+          all_moved = false
+        end
+        local ext_opts = { priority = 130 }
+        if moved_from then
+          ext_opts.sign_text = "⇄ "
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignMove"
+          if cfg.line_highlights then
+            ext_opts.line_hl_group = "SuperMarkdownDiffSplitMoveLine"
+          end
+        else
+          ext_opts.sign_text = split_mode and "+ " or "▎+"
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignAdd"
+          if cfg.line_highlights then
+            ext_opts.line_hl_group = split_mode and "SuperMarkdownDiffSplitAddLine" or "SuperMarkdownDiffAddLine"
+          end
         end
         pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, 0, ext_opts)
       end
-      local vt = { { string.format(" 󰐕 +%d Added ", h.new_count), "SuperMarkdownDiffBadgeAdd" } }
-      if sem_tag ~= "" then
-        table.insert(vt, { sem_tag, sem.hl })
+
+      -- In side-by-side split mode, avoid verbose EOL banners that wrap or clip on narrow panes;
+      -- only show compact move origin tags (e.g. "⇄ L23"). Full badges stay in single-pane inline diff.
+      if split_mode then
+        if all_moved and first_moved_from then
+          pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
+            virt_text = { { string.format(" ⇄ L%d ", first_moved_from), "SuperMarkdownDiffBadgeMove" } },
+            virt_text_pos = "eol",
+            priority = 135,
+          })
+        end
+      else
+        local vt = { { string.format(" 󰐕 +%d Added ", h.new_count), "SuperMarkdownDiffBadgeAdd" } }
+        if sem_tag ~= "" then
+          table.insert(vt, { sem_tag, sem.hl })
+        end
+        pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
+          virt_text = vt,
+          virt_text_pos = "eol",
+          priority = 135,
+        })
       end
-      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, {
-        virt_text = vt,
-        virt_text_pos = "eol",
-        priority = 135,
-      })
     elseif h.type == "change" then
-      -- Compute similarity-paired word-level diffs for modified lines
-      local paired = { old_wd = {}, new_wd = {} }
-      if cfg.word_diff then
-        paired = M.pair_word_diffs(h.old_lines, h.new_lines)
-      end
+      local paired = hunk_analysis.per_hunk[hi] or M.pair_word_diffs(h.old_lines, h.new_lines)
+      local change_line_hl = split_mode and "SuperMarkdownDiffSplitChangeLine" or "SuperMarkdownDiffChangeLine"
+      local change_word_hl = split_mode and "SuperMarkdownDiffSplitChangeNewWord" or "SuperMarkdownDiffChangeWord"
+      local add_line_hl = split_mode and "SuperMarkdownDiffSplitAddLine" or "SuperMarkdownDiffAddLine"
 
-      local change_line_hl = split_green_mode and "SuperMarkdownDiffSplitAddLine" or "SuperMarkdownDiffChangeLine"
-      local change_word_hl = split_green_mode and "SuperMarkdownDiffSplitAddWord" or "SuperMarkdownDiffChangeWord"
-      local change_sign_txt = split_green_mode and "▎+" or "▎~"
-      local change_sign_hl = split_green_mode and "SuperMarkdownDiffSignAdd" or "SuperMarkdownDiffSignChange"
-
+      local first_moved_from = nil
       for l = s_line, e_line do
-        local ext_opts = {
-          sign_text = change_sign_txt,
-          sign_hl_group = change_sign_hl,
-          priority = 130,
-        }
-        if cfg.line_highlights then
-          ext_opts.line_hl_group = change_line_hl
+        local rel_idx = (l - s_line) + 1
+        local abs_new_line = (h.start_line or 1) + rel_idx - 1
+        local kind = (paired.new_kind and paired.new_kind[rel_idx]) or "change"
+        local moved_from = split_mode and moved_new[abs_new_line] or nil
+        if moved_from then first_moved_from = first_moved_from or moved_from end
+
+        local ext_opts = { priority = 130 }
+        if moved_from then
+          ext_opts.sign_text = "⇄ "
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignMove"
+          if cfg.line_highlights then
+            ext_opts.line_hl_group = "SuperMarkdownDiffSplitMoveLine"
+          end
+        elseif kind == "add" then
+          -- Unpaired newly added line inside a mixed change hunk (or unrelated line replacement)
+          ext_opts.sign_text = split_mode and "+ " or "▎+"
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignAdd"
+          if cfg.line_highlights then
+            ext_opts.line_hl_group = add_line_hl
+          end
+        else
+          -- Paired in-place wording edit or reflowed prose line
+          ext_opts.sign_text = split_mode and "~ " or "▎~"
+          ext_opts.sign_hl_group = "SuperMarkdownDiffSignChange"
+          if cfg.line_highlights then
+            ext_opts.line_hl_group = change_line_hl
+          end
         end
         pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, 0, ext_opts)
 
-        -- Apply word-level inline highlights on the modified line
-        local rel_idx = (l - s_line) + 1
-        local wd = paired.new_wd[rel_idx]
-        if wd and #wd.new_spans > 0 then
-          local buf_line = vim.api.nvim_buf_get_lines(target_buf, l, l + 1, false)[1] or ""
-          local blen = #buf_line
-          for _, span in ipairs(wd.new_spans) do
-            local sc = math.min(span[1], blen)
-            local ec = math.min(span[2], blen)
-            if ec > sc then
-              pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, sc, {
-                end_col = ec,
-                hl_group = change_word_hl,
-                priority = 140,
-              })
+        -- Apply surgical word-level inline highlights ONLY on paired/reflowed modified lines
+        if cfg.word_diff and (kind == "change" or kind == "reflow") then
+          local wd = paired.new_wd and paired.new_wd[rel_idx]
+          if wd and wd.new_spans and #wd.new_spans > 0 then
+            local buf_line = vim.api.nvim_buf_get_lines(target_buf, l, l + 1, false)[1] or ""
+            local blen = #buf_line
+            for _, span in ipairs(wd.new_spans) do
+              local sc = math.min(span[1], blen)
+              local ec = math.min(span[2], blen)
+              if ec > sc then
+                pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, l, sc, {
+                  end_col = ec,
+                  hl_group = change_word_hl,
+                  priority = 140,
+                })
+              end
             end
           end
         end
       end
 
-      -- Show ghost virtual lines with the previous (old) text right above the modified hunk
+      -- Show ghost virtual lines with the previous (old) text right above the modified hunk (inline mode only)
       local virt_lines = nil
       if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
         virt_lines = {}
         local shown = math.min(#h.old_lines, max_ghost)
         for i = 1, shown do
-          local wd = paired.old_wd[i]
+          local wd = paired.old_wd and paired.old_wd[i]
           table.insert(virt_lines, build_ghost_line_chunks("  - ", h.old_lines[i], wd and wd.old_spans or nil))
         end
         if #h.old_lines > max_ghost then
@@ -1339,26 +1964,54 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
         end
       end
 
-      local vt = {
-        { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), split_green_mode and "SuperMarkdownDiffBadgeAdd" or "SuperMarkdownDiffBadgeChange" },
-      }
-      if sem_tag ~= "" then
-        table.insert(vt, { sem_tag, sem.hl })
+      if split_mode then
+        -- Keep side-by-side prose clean: only attach tiny non-cluttering tags for reflowed blocks or moved lines
+        local split_vt = nil
+        local badge_row = s_line
+        if paired.reflow then
+          split_vt = { { " ~reflow ", "SuperMarkdownDiffBadgeChange" } }
+          -- Place ~reflow on the shortest line in the reflowed block so it never clips or wraps on narrow splits
+          local best_len = math.huge
+          for l = s_line, e_line do
+            local bl = vim.api.nvim_buf_get_lines(target_buf, l, l + 1, false)[1] or ""
+            if #bl < best_len then
+              best_len = #bl
+              badge_row = l
+            end
+          end
+        elseif first_moved_from and paired.added_count == 1 and paired.modified_count == 0 then
+          split_vt = { { string.format(" ⇄ L%d ", first_moved_from), "SuperMarkdownDiffBadgeMove" } }
+        end
+        if split_vt then
+          pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, badge_row, 0, {
+            virt_text = split_vt,
+            virt_text_pos = "eol",
+            priority = 135,
+          })
+        end
+      else
+        local vt = {
+          { string.format(" 󰜥 ~%d Modified (-%d/+%d) ", math.max(h.old_count, h.new_count), h.old_count, h.new_count), "SuperMarkdownDiffBadgeChange" },
+        }
+        if sem_tag ~= "" then
+          table.insert(vt, { sem_tag, sem.hl })
+        end
+        local header_ext = {
+          virt_text = vt,
+          virt_text_pos = "eol",
+          priority = 135,
+        }
+        if virt_lines and #virt_lines > 0 then
+          header_ext.virt_lines = virt_lines
+          header_ext.virt_lines_above = true
+        end
+        pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, header_ext)
       end
-      local header_ext = {
-        virt_text = vt,
-        virt_text_pos = "eol",
-        priority = 135,
-      }
-      if virt_lines and #virt_lines > 0 then
-        header_ext.virt_lines = virt_lines
-        header_ext.virt_lines_above = true
-      end
-      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, header_ext)
     elseif h.type == "delete" then
-      local virt_lines = nil
-      if not split_green_mode then
-        virt_lines = {}
+      -- In side-by-side split mode, deleted lines are shown on the left base pane with aligned filler rows on the right;
+      -- avoid placing a misleading delete sign on an unchanged line in the right pane.
+      if not split_mode then
+        local virt_lines = {}
         if show_inline_deleted and h.old_lines and #h.old_lines > 0 then
           local shown = math.min(#h.old_lines, max_ghost)
           for i = 1, shown do
@@ -1374,18 +2027,18 @@ local function apply_diff_extmarks(source_buf, target_buf, hunks, cfg, show_inli
             { string.format("  ▾ %d line(s) deleted here%s (press <leader>mdi to preview)", h.old_count, sem_tag), "SuperMarkdownDiffBadgeDelete" },
           })
         end
-      end
 
-      local del_ext = {
-        sign_text = "▎-",
-        sign_hl_group = "SuperMarkdownDiffSignDelete",
-        priority = 135,
-      }
-      if virt_lines and #virt_lines > 0 then
-        del_ext.virt_lines = virt_lines
-        del_ext.virt_lines_above = not h.at_eof
+        local del_ext = {
+          sign_text = "▎-",
+          sign_hl_group = "SuperMarkdownDiffSignDelete",
+          priority = 135,
+        }
+        if #virt_lines > 0 then
+          del_ext.virt_lines = virt_lines
+          del_ext.virt_lines_above = not h.at_eof
+        end
+        pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, del_ext)
       end
-      pcall(vim.api.nvim_buf_set_extmark, target_buf, NS_DIFF, s_line, 0, del_ext)
     end
   end
 end
@@ -1556,7 +2209,7 @@ function M.render(bufnr, opts)
   local analysis = analyzer.analyze(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local mmd_ranges = get_mermaid_ranges(lines)
-  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges, split_green_mode == true)
+  apply_diff_extmarks(bufnr, bufnr, hunks, cfg, show_inline_deleted, analysis, mmd_ranges, split_green_mode == true, opts.hunk_analysis)
   notify_ui_refresh(bufnr)
 end
 
@@ -1754,6 +2407,186 @@ local function refresh_active_diff_splits(bufnr)
   return refreshed
 end
 
+--- Balance wrapped-line & virtual-line screen heights between left and right side-by-side diff panes
+--- so paired lines stay 100% horizontally aligned even with `wrap = true` and rendered headings/tables.
+--- Uses a dedicated namespace (NS_SPLIT_ALIGN) cleared automatically on resize/edit/close.
+local function balance_split_heights(left_win, right_win, base_buf, source_buf, hunks, hunk_analysis)
+  if type(vim.api.nvim_win_text_height) ~= "function" then return end
+  if not (left_win and vim.api.nvim_win_is_valid(left_win) and right_win and vim.api.nvim_win_is_valid(right_win)) then return end
+  if not (base_buf and vim.api.nvim_buf_is_valid(base_buf) and source_buf and vim.api.nvim_buf_is_valid(source_buf)) then return end
+
+  pcall(vim.api.nvim_buf_clear_namespace, base_buf, NS_SPLIT_ALIGN, 0, -1)
+  pcall(vim.api.nvim_buf_clear_namespace, source_buf, NS_SPLIT_ALIGN, 0, -1)
+
+  if not hunks or #hunks == 0 then return end
+  if not (vim.wo[left_win].diff and vim.wo[right_win].diff) then return end
+
+  local l_lines = vim.api.nvim_buf_line_count(base_buf)
+  local r_lines = vim.api.nvim_buf_line_count(source_buf)
+  if l_lines == 0 or r_lines == 0 then return end
+  local l_max = l_lines - 1
+  local r_max = r_lines - 1
+
+  local function line_h(win, row0, max_row)
+    if row0 < 0 or row0 > max_row then return 1 end
+    local ok, th = pcall(vim.api.nvim_win_text_height, win, { start_row = row0, end_row = row0 })
+    if ok and th and th.all then
+      return math.max(1, th.all - (th.fill or 0))
+    end
+    return 1
+  end
+
+  local pad_left_below, pad_left_above = {}, {}
+  local pad_right_below, pad_right_above = {}, {}
+
+  local function add_pad(below_tbl, above_tbl, row0, count, max_row, prefer_above)
+    if count <= 0 then return end
+    if prefer_above or row0 < 0 then
+      local r = math.max(0, math.min(max_row, row0 < 0 and 0 or row0))
+      above_tbl[r] = (above_tbl[r] or 0) + count
+    else
+      local r = math.max(0, math.min(max_row, row0))
+      below_tbl[r] = (below_tbl[r] or 0) + count
+    end
+  end
+
+  hunk_analysis = hunk_analysis or M.analyze_hunks(hunks)
+
+  for hi, h in ipairs(hunks) do
+    local o_len = h.old_count or 0
+    local n_len = h.new_count or 0
+    local o_start = h.old_start or 1
+    local n_start = h.start_line or 1
+
+    if h.type == "change" and o_len > 0 and n_len > 0 then
+      local paired = hunk_analysis.per_hunk and hunk_analysis.per_hunk[hi]
+      if paired and not paired.reflow and paired.pairs and #paired.pairs > 0 then
+        -- Balance every paired modified line row-by-row
+        local last_oi_for_ni = {}
+        local last_ni_for_oi = {}
+        local cur_oi, cur_ni = 0, 0
+        local p_idx = 1
+        for ni = 1, n_len do
+          while p_idx <= #paired.pairs and paired.pairs[p_idx].ni < ni do
+            cur_oi = paired.pairs[p_idx].oi
+            p_idx = p_idx + 1
+          end
+          last_oi_for_ni[ni] = cur_oi
+        end
+        p_idx = 1
+        for oi = 1, o_len do
+          while p_idx <= #paired.pairs and paired.pairs[p_idx].oi < oi do
+            cur_ni = paired.pairs[p_idx].ni
+            p_idx = p_idx + 1
+          end
+          last_ni_for_oi[oi] = cur_ni
+        end
+
+        for _, p in ipairs(paired.pairs) do
+          local o_row0 = o_start + p.oi - 2
+          local n_row0 = n_start + p.ni - 2
+          local lh = line_h(left_win, o_row0, l_max)
+          local rh = line_h(right_win, n_row0, r_max)
+          if lh > rh then
+            add_pad(pad_right_below, pad_right_above, n_row0, lh - rh, r_max, false)
+          elseif rh > lh then
+            add_pad(pad_left_below, pad_left_above, o_row0, rh - lh, l_max, false)
+          end
+        end
+
+        -- Balance any wrapped/tall unpaired added or deleted lines inside the mixed hunk
+        for ni = 1, n_len do
+          if paired.new_kind[ni] == "add" then
+            local rh = line_h(right_win, n_start + ni - 2, r_max)
+            if rh > 1 then
+              local anchor_oi = last_oi_for_ni[ni] or 0
+              if anchor_oi > 0 then
+                add_pad(pad_left_below, pad_left_above, o_start + anchor_oi - 2, rh - 1, l_max, false)
+              else
+                add_pad(pad_left_below, pad_left_above, o_start - 1, rh - 1, l_max, true)
+              end
+            end
+          end
+        end
+        for oi = 1, o_len do
+          if paired.old_kind[oi] == "delete" then
+            local lh = line_h(left_win, o_start + oi - 2, l_max)
+            if lh > 1 then
+              local anchor_ni = last_ni_for_oi[oi] or 0
+              if anchor_ni > 0 then
+                add_pad(pad_right_below, pad_right_above, n_start + anchor_ni - 2, lh - 1, r_max, false)
+              else
+                add_pad(pad_right_below, pad_right_above, n_start - 1, lh - 1, r_max, true)
+              end
+            end
+          end
+        end
+      else
+        -- Reflowed prose block or unrelated replacement: balance total rendered block height
+        local l_total = math.max(0, n_len - o_len)
+        for oi = 1, o_len do
+          l_total = l_total + line_h(left_win, o_start + oi - 2, l_max)
+        end
+        local r_total = math.max(0, o_len - n_len)
+        for ni = 1, n_len do
+          r_total = r_total + line_h(right_win, n_start + ni - 2, r_max)
+        end
+        if l_total > r_total then
+          add_pad(pad_right_below, pad_right_above, n_start + n_len - 2, l_total - r_total, r_max, false)
+        elseif r_total > l_total then
+          add_pad(pad_left_below, pad_left_above, o_start + o_len - 2, r_total - l_total, l_max, false)
+        end
+      end
+    elseif h.type == "add" and n_len > 0 then
+      local r_total = 0
+      for ni = 1, n_len do
+        r_total = r_total + line_h(right_win, n_start + ni - 2, r_max)
+      end
+      if r_total > n_len then
+        local raw_a = h.raw_start_a or 0
+        if raw_a < l_lines then
+          add_pad(pad_left_below, pad_left_above, raw_a, r_total - n_len, l_max, true)
+        else
+          add_pad(pad_left_below, pad_left_above, l_max, r_total - n_len, l_max, false)
+        end
+      end
+    elseif h.type == "delete" and o_len > 0 then
+      local l_total = 0
+      for oi = 1, o_len do
+        l_total = l_total + line_h(left_win, o_start + oi - 2, l_max)
+      end
+      if l_total > o_len then
+        if h.at_eof then
+          add_pad(pad_right_below, pad_right_above, r_max, l_total - o_len, r_max, false)
+        else
+          add_pad(pad_right_below, pad_right_above, math.max(0, (h.start_line or 1) - 1), l_total - o_len, r_max, true)
+        end
+      end
+    end
+  end
+
+  local function paint_pad(buf, tbl, above)
+    for row0, count in pairs(tbl) do
+      if count > 0 then
+        local vlines = {}
+        for _ = 1, count do
+          table.insert(vlines, { { " ", "SuperMarkdownDiffSplitFiller" } })
+        end
+        pcall(vim.api.nvim_buf_set_extmark, buf, NS_SPLIT_ALIGN, row0, 0, {
+          virt_lines = vlines,
+          virt_lines_above = above == true,
+          priority = 50,
+        })
+      end
+    end
+  end
+
+  paint_pad(base_buf, pad_left_below, false)
+  paint_pad(base_buf, pad_left_above, true)
+  paint_pad(source_buf, pad_right_below, false)
+  paint_pad(source_buf, pad_right_above, true)
+end
+
 --- Close an active rendered side-by-side diff session cleanly
 --- @param tabpage? number
 function M.close_diff_split(tabpage)
@@ -1772,6 +2605,7 @@ function M.close_diff_split(tabpage)
       vim.cmd("diffoff")
     end)
   end
+  restore_split_diffopt_if_idle()
 
   -- Restore/remove temporary split keymaps (`q`, `Q`, `<Esc>`, `<C-j>`, `<C-k>`, `<C-n>`, `<C-p>`) on source_buf if no other diff split uses it
   if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
@@ -1810,6 +2644,7 @@ function M.close_diff_split(tabpage)
   end
 
   if sess.base_buf and vim.api.nvim_buf_is_valid(sess.base_buf) then
+    pcall(vim.api.nvim_buf_clear_namespace, sess.base_buf, NS_SPLIT_ALIGN, 0, -1)
     pcall(vim.api.nvim_buf_delete, sess.base_buf, { force = true })
   end
 
@@ -1819,6 +2654,7 @@ function M.close_diff_split(tabpage)
 
   -- Restore previous diff overlay state on source_buf after closing split diff
   if sess.source_buf and vim.api.nvim_buf_is_valid(sess.source_buf) then
+    pcall(vim.api.nvim_buf_clear_namespace, sess.source_buf, NS_SPLIT_ALIGN, 0, -1)
     if sess.prev_diff_enabled then
       pcall(M.render, sess.source_buf, {
         base_ref = sess.prev_diff_base,
@@ -1910,19 +2746,27 @@ function M.open_diff_split(bufnr, base_ref)
     render.render(bufnr)
   end)
 
+  local hunk_analysis = M.analyze_hunks(hunks)
+  local ignore_ws = false
+
   -- Enable Neovim native diff mode on both panes with clean diff foldtext & winbars
   -- Place `%<` after the primary badge so BASE/WORKING label & hunk counts are NEVER truncated on narrow splits.
-  local function format_winbars(lbl, cur_hunks, cur_stats)
+  local function format_winbars(lbl, cur_hunks, cur_ha)
+    local st_a = (cur_ha and cur_ha.stats) or {}
+    local ws_tag = ignore_ws and " · ws:off" or ""
     local left_wb = string.format(
-      " %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s) %%* %%< [A] accept · [X] revert · [u] unstage · [b] base · [q] close ",
+      " %%#SuperMarkdownDiffBadgeDelete# 󰜥 BASE: %s (%s)%s %%* %%< [b]ase [w]s [f]old [q]uit ",
       lbl,
-      file_name
+      file_name,
+      ws_tag
     )
-    local delta_str = (#cur_hunks > 0)
-      and string.format("+%d ~%d -%d (%d)", cur_stats.added or 0, cur_stats.modified or 0, cur_stats.deleted or 0, #cur_hunks)
-      or "Clean"
+    local delta_str = "Clean"
+    if #cur_hunks > 0 then
+      local mv_str = (st_a.moved and st_a.moved > 0) and string.format(" ⇄%d", st_a.moved) or ""
+      delta_str = string.format("+%d ~%d -%d%s (%d)", st_a.added or 0, st_a.modified or 0, st_a.deleted or 0, mv_str, #cur_hunks)
+    end
     local right_wb = string.format(
-      " %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s · %s %%* %%< [<C-j>/<C-k>] jump · [<leader>mda] accept · [<leader>mdx] revert · [q] close ",
+      " %%#SuperMarkdownDiffBadgeAdd# 󰈚 WORKING: %s · %s %%* %%< <C-j>/<C-k> jump · [q]uit ",
       file_name,
       delta_str
     )
@@ -1932,34 +2776,61 @@ function M.open_diff_split(bufnr, base_ref)
 
   local prev_diff_st = diff_states[bufnr] and vim.deepcopy(diff_states[bufnr]) or nil
 
+  -- Configure intelligent histogram + linematch + inline:word diffopt before enabling diffthis
+  apply_smart_split_diffopt(ignore_ws)
+
+  local function append_diff_fillchar(win)
+    local ok_fc, fc = pcall(vim.api.nvim_get_option_value, "fillchars", { win = win })
+    fc = (ok_fc and type(fc) == "string") and fc or ""
+    if not fc:find("diff:", 1, true) then
+      local next_fc = (fc ~= "" and (fc .. ",diff:╱") or "diff:╱")
+      pcall(vim.api.nvim_set_option_value, "fillchars", next_fc, { win = win })
+    end
+  end
+
   vim.api.nvim_win_call(left_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = left_win })
+    pcall(vim.api.nvim_set_option_value, "linebreak", true, { win = left_win })
+    pcall(vim.api.nvim_set_option_value, "breakindent", true, { win = left_win })
+    pcall(vim.api.nvim_set_option_value, "signcolumn", "yes", { win = left_win })
     pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = left_win })
+    append_diff_fillchar(left_win)
     pcall(
       vim.api.nvim_set_option_value,
       "winhighlight",
-      "DiffAdd:SuperMarkdownDiffSplitDelLine,DiffChange:SuperMarkdownDiffSplitDelLine,DiffText:SuperMarkdownDiffSplitDelWord,DiffDelete:SuperMarkdownDiffSplitFiller",
+      "DiffAdd:SuperMarkdownDiffSplitDelLine,DiffChange:SuperMarkdownDiffSplitChangeLine,DiffText:SuperMarkdownDiffSplitChangeOldWord,DiffDelete:SuperMarkdownDiffSplitFiller",
       { win = left_win }
     )
   end)
   vim.api.nvim_win_call(right_win, function()
     vim.cmd("diffthis")
     pcall(vim.api.nvim_set_option_value, "wrap", true, { win = right_win })
+    pcall(vim.api.nvim_set_option_value, "linebreak", true, { win = right_win })
+    pcall(vim.api.nvim_set_option_value, "breakindent", true, { win = right_win })
+    pcall(vim.api.nvim_set_option_value, "signcolumn", "yes", { win = right_win })
     pcall(vim.api.nvim_set_option_value, "foldtext", "foldtext()", { win = right_win })
+    append_diff_fillchar(right_win)
     pcall(
       vim.api.nvim_set_option_value,
       "winhighlight",
-      "DiffAdd:SuperMarkdownDiffSplitAddLine,DiffChange:SuperMarkdownDiffSplitAddLine,DiffText:SuperMarkdownDiffSplitAddWord,DiffDelete:SuperMarkdownDiffSplitDelLine",
+      "DiffAdd:SuperMarkdownDiffSplitAddLine,DiffChange:SuperMarkdownDiffSplitChangeLine,DiffText:SuperMarkdownDiffSplitChangeNewWord,DiffDelete:SuperMarkdownDiffSplitFiller",
       { win = right_win }
     )
   end)
-  format_winbars(source_label, hunks, stats)
+  format_winbars(source_label, hunks, hunk_analysis)
 
-  -- Paint unmistakable Red backgrounds on deleted/old lines in the left pane and Green backgrounds
-  -- on added/new lines in the right pane (at priority 130 so they stay visible on headings & codeblocks)
-  apply_base_split_extmarks(base_buf, hunks, get_diff_opts())
-  pcall(M.render, bufnr, { base_ref = base_ref, show_inline_deleted = false, split_green_mode = true })
+  -- Paint intelligent 4-state extmarks (add=green, delete=red, in-place wording edit=subtle change + word pills, moved=blue)
+  -- at priority 130/140 so highlights stay crystal clear over rendered headings & codeblocks
+  apply_base_split_extmarks(base_buf, hunks, get_diff_opts(), hunk_analysis)
+  pcall(M.render, bufnr, { base_ref = base_ref, show_inline_deleted = false, split_green_mode = true, hunk_analysis = hunk_analysis })
+  pcall(vim.cmd, "diffupdate")
+  balance_split_heights(left_win, right_win, base_buf, bufnr, hunks, hunk_analysis)
+  vim.schedule(function()
+    if split_sessions[diff_tab] then
+      balance_split_heights(left_win, right_win, base_buf, bufnr, hunks, hunk_analysis)
+    end
+  end)
 
   -- Focus the editable right pane and jump straight to the first changed hunk so diff is immediately visible
   vim.api.nvim_set_current_win(right_win)
@@ -2100,7 +2971,7 @@ function M.open_diff_split(bufnr, base_ref)
     end, { buffer = bufnr, silent = true, nowait = true, desc = "SuperMarkdown: " .. nav.desc })
   end
 
-  -- Clean up temporary keymap if user closes the diff tab via :tabclose
+  -- Clean up temporary keymap if user closes the diff tab via :tabclose, and rebalance wrapped heights on resize
   local close_aug = vim.api.nvim_create_augroup("SuperMarkdownDiffSplit_" .. diff_tab, { clear = true })
   vim.api.nvim_create_autocmd("TabClosed", {
     group = close_aug,
@@ -2111,21 +2982,51 @@ function M.open_diff_split(bufnr, base_ref)
       end
     end,
   })
+  vim.api.nvim_create_autocmd("WinResized", {
+    group = close_aug,
+    callback = function()
+      if split_sessions[diff_tab] and vim.api.nvim_win_is_valid(left_win) and vim.api.nvim_win_is_valid(right_win) then
+        local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+        local cur_hunks = M.compute_diff(bufnr, active_ref)
+        balance_split_heights(left_win, right_win, base_buf, bufnr, cur_hunks, M.analyze_hunks(cur_hunks))
+      end
+    end,
+  })
 
   -- Convenient review, staging & close keymaps on the read-only left pane
   local review = require("super-markdown.spec.review")
   local left_opts = { buffer = base_buf, silent = true, nowait = true }
   local current_source_label = source_label
+  local function compute_split_hunks(active_ref)
+    if not ignore_ws then
+      return M.compute_diff(bufnr, active_ref)
+    end
+    local b_lines = vim.api.nvim_buf_is_valid(base_buf) and vim.api.nvim_buf_get_lines(base_buf, 0, -1, false) or {}
+    local c_lines = vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_get_lines(bufnr, 0, -1, false) or {}
+    return M.diff_lines(b_lines, c_lines, { ignore_whitespace_change = true })
+  end
+  local function apply_split_visuals(active_ref, cur_hunks)
+    local cur_ha = M.analyze_hunks(cur_hunks)
+    if vim.api.nvim_buf_is_valid(base_buf) then
+      apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts(), cur_ha)
+    end
+    if ignore_ws then
+      local analysis = analyzer.analyze(bufnr)
+      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+      local mmd_ranges = get_mermaid_ranges(lines)
+      apply_diff_extmarks(bufnr, bufnr, cur_hunks, get_diff_opts(), false, analysis, mmd_ranges, true, cur_ha)
+    else
+      pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true, hunk_analysis = cur_ha })
+    end
+    format_winbars(current_source_label or active_ref, cur_hunks, cur_ha)
+    pcall(vim.cmd, "diffupdate")
+    balance_split_heights(left_win, right_win, base_buf, bufnr, cur_hunks, cur_ha)
+  end
   local function sync_live_edit()
     local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
     diff_compute_cache[bufnr] = nil
-    local cur_hunks, cur_stats = M.compute_diff(bufnr, active_ref)
-    if vim.api.nvim_buf_is_valid(base_buf) then
-      apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts())
-    end
-    pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true })
-    format_winbars(current_source_label or active_ref, cur_hunks, cur_stats)
-    pcall(vim.cmd, "diffupdate")
+    local cur_hunks = compute_split_hunks(active_ref)
+    apply_split_visuals(active_ref, cur_hunks)
   end
   local function reload_left_base()
     local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
@@ -2133,7 +3034,6 @@ function M.open_diff_split(bufnr, base_ref)
     local updated_old, updated_lbl = M.get_base_lines(bufnr, active_ref)
     updated_old = updated_old or {}
     current_source_label = updated_lbl or active_ref
-    local cur_hunks, cur_stats = M.compute_diff(bufnr, active_ref)
     if vim.api.nvim_buf_is_valid(base_buf) then
       vim.bo[base_buf].modifiable = true
       vim.bo[base_buf].readonly = false
@@ -2141,10 +3041,8 @@ function M.open_diff_split(bufnr, base_ref)
       vim.bo[base_buf].modifiable = false
       vim.bo[base_buf].readonly = true
       pcall(function() require("super-markdown.render").render(base_buf) end)
-      apply_base_split_extmarks(base_buf, cur_hunks, get_diff_opts())
-      pcall(M.render, bufnr, { base_ref = active_ref, show_inline_deleted = false, split_green_mode = true })
-      format_winbars(current_source_label, cur_hunks, cur_stats)
-      pcall(vim.cmd, "diffupdate")
+      local cur_hunks = compute_split_hunks(active_ref)
+      apply_split_visuals(active_ref, cur_hunks)
     end
   end
   sess.sync_live_edit = sync_live_edit
@@ -2236,6 +3134,22 @@ function M.open_diff_split(bufnr, base_ref)
       reload_left_base()
     end)
   end, left_opts)
+  vim.keymap.set("n", "w", function()
+    ignore_ws = not ignore_ws
+    apply_smart_split_diffopt(ignore_ws)
+    local active_ref = (diff_states[bufnr] and diff_states[bufnr].base_ref) or base_ref
+    local cur_hunks = compute_split_hunks(active_ref)
+    apply_split_visuals(active_ref, cur_hunks)
+    vim.notify("SuperMarkdown Side-by-Side Diff: Ignore Whitespace " .. (ignore_ws and "ON" or "OFF"), vim.log.levels.INFO)
+  end, left_opts)
+  local diff_folds_closed = false
+  vim.keymap.set("n", "f", function()
+    diff_folds_closed = not diff_folds_closed
+    local cmd = diff_folds_closed and "normal! zM" or "normal! zR"
+    if vim.api.nvim_win_is_valid(left_win) then pcall(vim.api.nvim_win_call, left_win, function() vim.cmd(cmd) end) end
+    if vim.api.nvim_win_is_valid(right_win) then pcall(vim.api.nvim_win_call, right_win, function() vim.cmd(cmd) end) end
+    vim.notify("SuperMarkdown Side-by-Side Diff: Unchanged Context " .. (diff_folds_closed and "Folded" or "Expanded"), vim.log.levels.INFO)
+  end, left_opts)
   vim.keymap.set("n", "e", function()
     review.review_export(bufnr)
   end, left_opts)
@@ -2246,14 +3160,17 @@ function M.open_diff_split(bufnr, base_ref)
       vim.log.levels.INFO
     )
   else
+    local st_a = hunk_analysis.stats or stats or {}
+    local mv_str = (st_a.moved and st_a.moved > 0) and string.format(" ⇄%d", st_a.moved) or ""
     vim.notify(
       string.format(
-        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d) · <C-j>/<C-k> or ]c/[c to jump · 'q'/'<Esc>' to close",
+        "SuperMarkdown Side-by-Side Diff (%s ↔ Working · %d hunk(s): +%d ~%d -%d%s) · <C-j>/<C-k> or ]c/[c to jump · 'q'/'<Esc>' to close",
         source_label,
         #hunks,
-        stats.added or 0,
-        stats.modified or 0,
-        stats.deleted or 0
+        st_a.added or 0,
+        st_a.modified or 0,
+        st_a.deleted or 0,
+        mv_str
       ),
       vim.log.levels.INFO
     )

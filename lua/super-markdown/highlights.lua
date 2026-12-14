@@ -234,20 +234,23 @@ function M.setup()
   set_hl("SuperMarkdownReviewDiffMod", { fg = const_fg, bold = true })
   set_hl("SuperMarkdownReviewDiffDel", { fg = spec_fg, bold = true })
 
-  -- Rich Git Diff Color Coding (unmistakable green adds, red deletes, amber inline modifications)
+  -- Rich Git Diff Color Coding (unmistakable green adds, red deletes, amber inline modifications, blue moves)
   local diff_add_fg = get_fg("DiagnosticOk", get_fg("Added", is_dark and "#3fb950" or "#1a7f37"))
   local diff_mod_fg = get_fg("DiagnosticWarn", get_fg("Changed", is_dark and "#d29922" or "#9a6700"))
   local diff_del_fg = get_fg("DiagnosticError", get_fg("Removed", is_dark and "#f85149" or "#cf222e"))
+  local diff_move_fg = get_fg("DiagnosticInfo", get_fg("Function", is_dark and "#58a6ff" or "#0969da"))
 
-  local line_alpha = is_dark and 0.28 or 0.20
-  local word_alpha = is_dark and 0.48 or 0.36
+  local line_alpha = is_dark and 0.25 or 0.18
+  local word_alpha = is_dark and 0.46 or 0.34
 
   local add_bg = blend_hex(diff_add_fg, normal_bg, line_alpha)
   local add_word_bg = blend_hex(diff_add_fg, normal_bg, word_alpha)
-  local mod_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.22 or 0.16)
+  local mod_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.20 or 0.14)
   local mod_word_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.40 or 0.30)
   local del_bg = blend_hex(diff_del_fg, normal_bg, line_alpha)
   local del_word_bg = blend_hex(diff_del_fg, normal_bg, word_alpha)
+  local split_change_bg = blend_hex(diff_mod_fg, normal_bg, is_dark and 0.11 or 0.09)
+  local move_bg = blend_hex(diff_move_fg, normal_bg, is_dark and 0.16 or 0.12)
 
   set_hl("SuperMarkdownDiffAddLine", { bg = add_bg })
   set_hl("SuperMarkdownDiffAddWord", { bg = add_word_bg, bold = true })
@@ -256,20 +259,27 @@ function M.setup()
   set_hl("SuperMarkdownDiffDeleteLine", { fg = blend_hex(diff_del_fg, normal_fg, 0.40), bg = del_bg, italic = true })
   set_hl("SuperMarkdownDiffDeleteWord", { fg = diff_del_fg, bg = del_word_bg, strikethrough = true })
 
-  -- Side-by-side diff split groups (Green background for adds/new, Red background for deletes/old)
+  -- Side-by-side diff split groups:
+  -- Pure adds (green), pure deletes (red), in-place modified lines (calm subtle amber line + surgical red/green word pills), moved lines (cool blue)
   set_hl("SuperMarkdownDiffSplitAddLine", { bg = add_bg })
   set_hl("SuperMarkdownDiffSplitAddWord", { bg = add_word_bg, bold = true })
   set_hl("SuperMarkdownDiffSplitDelLine", { bg = del_bg })
   set_hl("SuperMarkdownDiffSplitDelWord", { bg = del_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffSplitChangeLine", { bg = split_change_bg })
+  set_hl("SuperMarkdownDiffSplitChangeOldWord", { bg = del_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffSplitChangeNewWord", { bg = add_word_bg, bold = true })
+  set_hl("SuperMarkdownDiffSplitMoveLine", { bg = move_bg })
   set_hl("SuperMarkdownDiffSplitFiller", { fg = comment_fg, bg = blend_hex(comment_fg, normal_bg, is_dark and 0.08 or 0.06) })
 
   set_hl("SuperMarkdownDiffSignAdd", { fg = diff_add_fg, bold = true })
   set_hl("SuperMarkdownDiffSignChange", { fg = diff_mod_fg, bold = true })
   set_hl("SuperMarkdownDiffSignDelete", { fg = diff_del_fg, bold = true })
+  set_hl("SuperMarkdownDiffSignMove", { fg = diff_move_fg, bold = true })
 
   set_hl("SuperMarkdownDiffBadgeAdd", { fg = diff_add_fg, bg = add_bg, bold = true })
   set_hl("SuperMarkdownDiffBadgeChange", { fg = diff_mod_fg, bg = mod_bg, bold = true })
   set_hl("SuperMarkdownDiffBadgeDelete", { fg = diff_del_fg, bg = del_bg, bold = true })
+  set_hl("SuperMarkdownDiffBadgeMove", { fg = diff_move_fg, bg = move_bg, bold = true })
 end
 
 -- Auto-update highlights on colorscheme switch

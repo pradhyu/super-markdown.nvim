@@ -281,7 +281,12 @@ super-markdown.nvim/
 
 - **Git Index Staging Queue & Multi-Base Diff Engine (`spec/diff.lua`)**:
   - **Default Base = Git Index (`diff.base_ref = "index"`)**: Compares working tree against staged Git index (`:0`) so staged hunks drop out of the unreviewed queue while unstaged edits remain highlighted.
-  - **Rich Diff Visualization**: Uses a Histogram line diff engine paired with similarity-based word-level prose diffing, semantic hunk classification, colorscheme-blended green/amber/red backgrounds, inline deleted ghost lines (`<leader>mdi`), rendered side-by-side diff split (`<leader>mds`), and an upgraded Diff Review HUD (`<leader>mdc`).
+  - **Rich Diff Visualization**: Uses a Histogram + indent-heuristic line diff engine paired with hybrid similarity word-level prose diffing (UTF-8 safe tokenization, `snake_case` segment precision, adjacent phrase coalescing, clean whitespace trimming), semantic hunk classification, colorscheme-blended green/amber/red/blue highlights, inline deleted ghost lines (`<leader>mdi`), intelligent rendered side-by-side diff split (`<leader>mds`), and an upgraded Diff Review HUD (`<leader>mdc`).
+  - **Intelligent Side-by-Side Diff (`<leader>mds`)**:
+    - **4-State Semantic Visual Hierarchy**: Distinguishes **in-place wording edits** (`~ ` sign, calm low-contrast neutral-amber `SuperMarkdownDiffSplitChangeLine` on both panes with surgical red `SuperMarkdownDiffSplitChangeOldWord` on left and green `SuperMarkdownDiffSplitChangeNewWord` on right) from **pure additions** (`+ `, green `SuperMarkdownDiffSplitAddLine`), **pure deletions** (`- `, red `SuperMarkdownDiffSplitDelLine` paired with muted `diff:╱` diagonal `SuperMarkdownDiffSplitFiller` on the opposite pane), and **cross-hunk relocated/moved lines** (`⇄ `, cool blue `SuperMarkdownDiffSplitMoveLine` with compact `⇄ L<n>` origin/destination badges).
+    - **Sub-Hunk Monotonic DP Alignment & Reflow Detection**: Aligns lines inside multi-line `change` hunks via Needleman-Wunsch monotonic DP scored by hybrid multiset token Dice + character bigram Dice (handling typos like `# Configuraton` → `# Configuration`, short lines, and table rows, while leaving genuinely unrelated 1-to-1 replacements as delete + add). Detects hard-wrapped **prose paragraph reflows** (`~reflow`) and diffs the flattened cross-line token stream so only changed words are highlighted.
+    - **Native `diffopt` & Wrapped-Row Horizontal Alignment**: Automatically configures `internal,filler,closeoff,indent-heuristic,algorithm:histogram,linematch:60,inline:word` (gracefully falling back on older Neovim versions and restoring the user's original `diffopt` on close), sets `wrap`, `linebreak`, `breakindent`, and symmetric `signcolumn = "yes"` on both panes, and runs `balance_split_heights` (`nvim_win_text_height` + dedicated `NS_SPLIT_ALIGN` spacer padding, updated on live edits and `WinResized`, cleared on close) so paired lines stay horizontally aligned across wrapped prose and rendered headings/tables.
+    - **Interactive Split Controls**: Left-pane bindings include `w` (toggle ignore-whitespace live across both `diffthis` and extmarks), `f` (toggle unchanged context folds `zM`/`zR`), `b` (base picker), `A`/`X`/`u` (hunk accept/revert/unstage), `<C-j>`/`<C-k>` or `]c`/`[c` (synced hunk jump), and `q`/`<Esc>` (clean close).
   - **Hunk & Section Triage**: Accept & stage hunk into Git index (`<leader>mda`, `git apply --cached` when `stage_on_accept = true`), unstage hunk back to unreviewed queue (`<leader>mdu`), revert hunk (`<leader>mdx`), accept/stage entire section (`<leader>mdA`), revert entire section (`<leader>mdX`), and auto-advance to the next unreviewed hunk (`auto_advance_on_triage = true`).
   - **Base Cycling & Branch Picker**: Cycle `index ➔ HEAD ➔ checkpoint` (`<leader>mdb`) or pick any git branch, `merge-base`, commit, index, `HEAD`, or local checkpoint (`<leader>mdB` / `:SuperMarkdown diff_base_picker`).
 - **Incremental Review Checkpoints & Auto-Checkpointing (`spec/checkpoint.lua`)**:
@@ -348,7 +353,7 @@ flowchart LR
 | :------------ | :---------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------ |
 | Normal        | `<leader>md`                  | `:SuperMarkdown diff`                              | Toggle Git Spec change highlights                                         |
 | Normal        | `<leader>mdc`                 | `:SuperMarkdown diff_hud`                          | Open Agent Spec Changes & Review HUD                                      |
-| Normal        | `<leader>mds`                 | `:SuperMarkdown diff_split`                        | Toggle rendered side-by-side Git diff                                     |
+| Normal        | `<leader>mds`                 | `:SuperMarkdown diff_split`                        | Toggle intelligent 4-state side-by-side diff (`w` ws-ignore, `f` fold)    |
 | Normal        | `<leader>mdi`                 | `:SuperMarkdown diff_inline`                       | Toggle inline deleted/previous ghost lines                                |
 | Normal        | `<leader>mdk`                 | `:SuperMarkdown checkpoint`                        | Set local review checkpoint (`Since Last Review`)                         |
 | Normal        | `<leader>mdb`                 | `:SuperMarkdown diff_base`                         | Cycle diff base (`index ➔ HEAD ➔ checkpoint`)                             |
@@ -448,6 +453,12 @@ Mirror active diff highlights/ghost lines into Live Preview Pane (with `<leader>
 - @impl: lua/super-markdown/web_preview.lua:1
 - @test: tests/test_web_preview.lua:1
 
+**REQ-16**: Intelligent 4-State Side-by-Side Diff (`<leader>mds`)
+Side-by-side rendered Markdown diff distinguishing in-place wording edits (`~ ` + calm change tint + surgical old/new word pills), pure adds (`+ `), pure deletes (`- ` + `diff:╱` filler), and cross-hunk moved lines (`⇄ `), powered by monotonic DP sub-hunk alignment (hybrid token + bigram similarity), prose reflow cross-line word diffing, `histogram`/`linematch`/`inline:word` `diffopt` save/restore, `w`/`f` split toggles, and `nvim_win_text_height` wrapped-row horizontal alignment balancing.
+- @impl: lua/super-markdown/spec/diff.lua:1023
+- @impl: lua/super-markdown/highlights.lua:268
+- @test: tests/test_diff_suite.lua:617
+
 ### 6.2 Review Audit Directives
 
 - [x] Integrate full pure-Lua Termaid parser
@@ -457,6 +468,7 @@ Mirror active diff highlights/ghost lines into Live Preview Pane (with `<leader>
 - [x] Implement Git Index staging queue, section triage & Focus Changes vs Branch (`REQ-12`)
 - [x] Enforce strict window bounds & orphan prevention on Sticky Stacked Headers (`REQ-13`)
 - [x] Mirror diff review into Live Preview Pane & Live Browser Preview (`REQ-15`)
+- [x] Implement intelligent 4-state Side-by-Side Diff with sub-hunk alignment, reflow/move detection & wrapped-row balancing (`REQ-16`)
 - [ ] Implement live LSP hover for spec cross-references
 - [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
 - [!] Ensure background git diff subcommands never block the UI thread during editing

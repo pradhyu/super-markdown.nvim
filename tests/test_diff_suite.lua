@@ -44,6 +44,15 @@ for _, hl_name in ipairs({
   "SuperMarkdownDiffBadgeAdd",
   "SuperMarkdownDiffBadgeChange",
   "SuperMarkdownDiffBadgeDelete",
+  "SuperMarkdownDiffBadgeMove",
+  "SuperMarkdownDiffSplitAddLine",
+  "SuperMarkdownDiffSplitDelLine",
+  "SuperMarkdownDiffSplitChangeLine",
+  "SuperMarkdownDiffSplitChangeOldWord",
+  "SuperMarkdownDiffSplitChangeNewWord",
+  "SuperMarkdownDiffSplitMoveLine",
+  "SuperMarkdownDiffSplitFiller",
+  "SuperMarkdownDiffSignMove",
 }) do
   local hl = vim.api.nvim_get_hl(0, { name = hl_name })
   assert_true(hl ~= nil and next(hl) ~= nil, "Highlight group defined: " .. hl_name)
@@ -471,22 +480,33 @@ assert_true(mds_sess ~= nil, "open_diff_split created session on multi-hunk file
 assert_true(vim.wo[mds_sess.base_win].winbar:find("%<", 1, true) ~= nil, "Left winbar protects BASE label from left-truncation with %<")
 assert_true(vim.wo[mds_sess.source_win].winbar:find("%<", 1, true) ~= nil, "Right winbar protects WORKING label from left-truncation with %<")
 
--- Edit right pane and fire TextChanged + BufWritePost: split_green_mode must stay intact (0 amber, 0 ghost lines)
+-- Edit right pane and fire TextChanged + BufWritePost:
+-- Pure add stays green, in-place wording edit uses SplitChangeLine + word pill (not full insert/delete), and 0 ghost lines
 vim.api.nvim_buf_set_lines(mds_buf, 3, 4, false, { "Line 3 edited live" })
 vim.api.nvim_exec_autocmds("TextChanged", { buffer = mds_buf })
 vim.cmd("silent write")
 local ns_d = vim.api.nvim_create_namespace("super_markdown_spec_diff")
 local r_marks = vim.api.nvim_buf_get_extmarks(mds_buf, ns_d, 0, -1, { details = true })
-local amber_cnt, ghost_cnt, green_cnt = 0, 0, 0
+local l_marks = vim.api.nvim_buf_get_extmarks(mds_sess.base_buf, ns_d, 0, -1, { details = true })
+local split_change_cnt, split_word_cnt, ghost_cnt, green_cnt, left_change_cnt, left_del_cnt = 0, 0, 0, 0, 0, 0
 for _, m in ipairs(r_marks) do
   local d = m[4]
-  if d.line_hl_group == "SuperMarkdownDiffChangeLine" then amber_cnt = amber_cnt + 1 end
+  if d.line_hl_group == "SuperMarkdownDiffSplitChangeLine" then split_change_cnt = split_change_cnt + 1 end
+  if d.hl_group == "SuperMarkdownDiffSplitChangeNewWord" then split_word_cnt = split_word_cnt + 1 end
   if d.line_hl_group == "SuperMarkdownDiffSplitAddLine" or d.line_hl_group == "SuperMarkdownDiffAddLine" then green_cnt = green_cnt + 1 end
   if d.virt_lines and #d.virt_lines > 0 then ghost_cnt = ghost_cnt + #d.virt_lines end
 end
-assert_eq(amber_cnt, 0, "Live edit/save inside diff split keeps green split mode (0 amber lines)")
+for _, m in ipairs(l_marks) do
+  local d = m[4]
+  if d.line_hl_group == "SuperMarkdownDiffSplitChangeLine" then left_change_cnt = left_change_cnt + 1 end
+  if d.line_hl_group == "SuperMarkdownDiffSplitDelLine" then left_del_cnt = left_del_cnt + 1 end
+end
+assert_eq(green_cnt, 1, "Live edit/save highlights pure BOF insertion as SplitAddLine (1 green line)")
+assert_eq(split_change_cnt, 1, "Live edit/save highlights in-place edit ('Line 3' -> 'Line 3 edited live') as SplitChangeLine")
+assert_true(split_word_cnt >= 1, "Live edit/save highlights exact added words on modified line with SplitChangeNewWord")
+assert_eq(left_change_cnt, 1, "Left base pane marks modified 'Line 3' as SplitChangeLine (not delete)")
+assert_eq(left_del_cnt, 1, "Left base pane marks pure deleted 'Line 6' as SplitDelLine")
 assert_eq(ghost_cnt, 0, "Live edit/save inside diff split injects 0 ghost virtual lines")
-assert_true(green_cnt >= 2, "Live edit/save inside diff split preserves green add/change highlights")
 
 -- Jump ]c / [c from LEFT pane syncs cursor across panes
 vim.api.nvim_set_current_win(mds_sess.base_win)
@@ -593,6 +613,176 @@ end
 assert_true(mdi_ghosts >= 2, "First press of <leader>mdi renders previous/deleted unstaged ghost lines")
 local second_mdi = diff.toggle_inline_deleted(mds_buf)
 assert_eq(second_mdi, false, "Second press of <leader>mdi toggles inline ghost lines OFF")
+
+-- [Test 23] Intelligent Sub-Hunk Classification: Wording Edit vs Unrelated Replace vs Mixed Hunk
+print("\n[Test 23] Intelligent Sub-Hunk Classification & Smart Word Diff")
+-- 23a: Single-line wording tweak -> paired as 'change'
+local tweak_pair = diff.pair_word_diffs(
+  { "The timeout must be 30 seconds before retrying." },
+  { "The timeout must be 5 seconds before retrying." }
+)
+assert_eq(tweak_pair.old_kind[1], "change", "Wording tweak old line classified as 'change'")
+assert_eq(tweak_pair.new_kind[1], "change", "Wording tweak new line classified as 'change'")
+assert_eq(tweak_pair.modified_count, 1, "Wording tweak counts 1 modified line")
+
+-- 23b: Completely unrelated 1-to-1 replacement -> NOT paired ('delete' + 'add')
+local repl_pair = diff.pair_word_diffs(
+  { "Remove this legacy note completely." },
+  { "Added Redis cache layer for speed." }
+)
+assert_eq(repl_pair.old_kind[1], "delete", "Unrelated 1-to-1 old line classified as pure 'delete'")
+assert_eq(repl_pair.new_kind[1], "add", "Unrelated 1-to-1 new line classified as pure 'add'")
+assert_eq(repl_pair.modified_count, 0, "Unrelated replacement counts 0 modified lines")
+
+-- 23c: Mixed multi-line hunk with pure add + modified + pure delete + modified
+local mixed_pair = diff.pair_word_diffs(
+  { "- Auth uses JWT tokens.", "- Remove old cookie parser.", "- Timeout is 30s." },
+  { "- Added OAuth2 support.", "- Auth uses signed JWT tokens.", "- Timeout is 5s." }
+)
+assert_eq(mixed_pair.new_kind[1], "add", "Inserted bullet in mixed hunk classified as 'add'")
+assert_eq(mixed_pair.old_kind[1], "change", "Reworded Auth bullet (old) classified as 'change'")
+assert_eq(mixed_pair.new_kind[2], "change", "Reworded Auth bullet (new) classified as 'change'")
+assert_eq(mixed_pair.old_kind[2], "delete", "Removed cookie parser bullet classified as 'delete'")
+assert_eq(mixed_pair.old_kind[3], "change", "Reworded Timeout bullet (old) classified as 'change'")
+assert_eq(mixed_pair.new_kind[3], "change", "Reworded Timeout bullet (new) classified as 'change'")
+assert_eq(mixed_pair.modified_count, 2, "Mixed hunk reports 2 modified lines")
+assert_eq(mixed_pair.added_count, 1, "Mixed hunk reports 1 pure added line")
+assert_eq(mixed_pair.deleted_count, 1, "Mixed hunk reports 1 pure deleted line")
+
+-- 23d: Typo fix in single-word heading caught by hybrid character-bigram similarity
+local typo_pair = diff.pair_word_diffs({ "# Configuraton" }, { "# Configuration" })
+assert_eq(typo_pair.old_kind[1], "change", "1-word typo heading '# Configuraton' -> '# Configuration' recognized as 'change'")
+assert_eq(typo_pair.new_kind[1], "change", "1-word typo heading new side recognized as 'change'")
+
+-- 23e: Phrase coalescing & snake_case precision in compute_word_diff
+local phrase_wd = diff.compute_word_diff("The quick brown fox jumps", "The slow red fox jumps")
+assert_eq(#phrase_wd.old_spans, 1, "Adjacent changed words coalesce into 1 clean old phrase span")
+assert_eq(("The quick brown fox jumps"):sub(phrase_wd.old_spans[1][1] + 1, phrase_wd.old_spans[1][2]), "quick brown", "Old coalesced span is 'quick brown'")
+assert_eq(("The slow red fox jumps"):sub(phrase_wd.new_spans[1][1] + 1, phrase_wd.new_spans[1][2]), "slow red", "New coalesced span is 'slow red'")
+
+local snake_wd = diff.compute_word_diff("Set auth_timeout_ms to 500", "Set auth_timeout_sec to 500")
+assert_eq(("Set auth_timeout_ms to 500"):sub(snake_wd.old_spans[1][1] + 1, snake_wd.old_spans[1][2]), "ms", "snake_case diff highlights only changed segment 'ms'")
+assert_eq(("Set auth_timeout_sec to 500"):sub(snake_wd.new_spans[1][1] + 1, snake_wd.new_spans[1][2]), "sec", "snake_case diff highlights only changed segment 'sec'")
+
+-- [Test 24] Prose Paragraph Reflow Cross-Line Word Diff
+print("\n[Test 24] Prose Paragraph Reflow Word Diff")
+local reflow_old = {
+  "The authentication gateway validates every incoming request using JWT tokens",
+  "before forwarding the payload to the downstream microservice cluster.",
+}
+local reflow_new = {
+  "The authentication gateway validates every incoming HTTP request",
+  "using signed JWT tokens before forwarding the payload to the",
+  "downstream microservice cluster.",
+}
+local reflow_res = diff.pair_word_diffs(reflow_old, reflow_new)
+assert_eq(reflow_res.reflow, true, "Reflowed 2->3 line prose paragraph detected as reflow")
+assert_eq(reflow_res.new_kind[1], "reflow", "Reflowed line 1 classified as 'reflow'")
+assert_eq(reflow_res.new_kind[3], "reflow", "Reflowed line 3 classified as 'reflow'")
+assert_eq(#reflow_res.new_wd[1].new_spans, 1, "Only 1 word span ('HTTP') highlighted on reflowed line 1")
+assert_eq(reflow_new[1]:sub(reflow_res.new_wd[1].new_spans[1][1] + 1, reflow_res.new_wd[1].new_spans[1][2]), "HTTP", "Exact reflowed addition on L1 is 'HTTP'")
+assert_eq(#reflow_res.new_wd[2].new_spans, 1, "Only 1 word span ('signed') highlighted on reflowed line 2")
+assert_eq(reflow_new[2]:sub(reflow_res.new_wd[2].new_spans[1][1] + 1, reflow_res.new_wd[2].new_spans[1][2]), "signed", "Exact reflowed addition on L2 is 'signed'")
+assert_eq(#reflow_res.new_wd[3].new_spans, 0, "Unchanged wrapped tail on L3 has 0 highlighted spans")
+
+-- [Test 25] Cross-Hunk Moved-Line Detection & Smart Split diffopt Save/Restore
+print("\n[Test 25] Moved-Line Detection & Split diffopt Save/Restore")
+local move_path = tmp_dir .. "/moved_spec.md"
+local move_orig = {
+  "# Spec",
+  "",
+  "## Section A",
+  "- Validate all incoming JWT signatures strictly against JWKS.",
+  "- Timeout is 30 seconds for upstream requests.",
+  "",
+  "## Section B",
+  "- Emit OpenTelemetry spans for every RPC.",
+}
+local move_new = {
+  "# Spec",
+  "",
+  "## Section A",
+  "- Timeout is 5 seconds for upstream requests.",
+  "",
+  "## Section B",
+  "- Emit OpenTelemetry spans for every RPC.",
+  "- Validate all incoming JWT signatures strictly against JWKS.",
+}
+vim.fn.writefile(move_orig, move_path)
+vim.fn.system(string.format("git -C %s add moved_spec.md && git -C %s commit -q -m 'add moved_spec'", vim.fn.shellescape(tmp_dir), vim.fn.shellescape(tmp_dir)))
+vim.fn.writefile(move_new, move_path)
+vim.cmd("edit " .. vim.fn.fnameescape(move_path))
+local move_buf = vim.api.nvim_get_current_buf()
+
+local diffopt_before = vim.o.diffopt
+local mv_sess = diff.open_diff_split(move_buf, "HEAD")
+assert_true(mv_sess ~= nil, "Opened side-by-side diff on moved+edited spec")
+assert_true(vim.o.diffopt:find("algorithm:histogram", 1, true) ~= nil, "Side-by-side diff enables algorithm:histogram in diffopt")
+assert_true(vim.wo[mv_sess.source_win].winhighlight:find("DiffDelete:SuperMarkdownDiffSplitFiller", 1, true) ~= nil, "Right pane maps DiffDelete filler to neutral SplitFiller (not red)")
+assert_true(vim.wo[mv_sess.base_win].winhighlight:find("DiffChange:SuperMarkdownDiffSplitChangeLine", 1, true) ~= nil, "Left pane maps DiffChange to calm SplitChangeLine")
+assert_true(vim.wo[mv_sess.source_win].winhighlight:find("DiffChange:SuperMarkdownDiffSplitChangeLine", 1, true) ~= nil, "Right pane maps DiffChange to calm SplitChangeLine")
+
+local mv_left_marks = vim.api.nvim_buf_get_extmarks(mv_sess.base_buf, ns_d, 0, -1, { details = true })
+local mv_right_marks = vim.api.nvim_buf_get_extmarks(move_buf, ns_d, 0, -1, { details = true })
+local l_moved, l_change, l_old_word = 0, 0, 0
+for _, m in ipairs(mv_left_marks) do
+  local d = m[4]
+  if d.line_hl_group == "SuperMarkdownDiffSplitMoveLine" then l_moved = l_moved + 1 end
+  if d.line_hl_group == "SuperMarkdownDiffSplitChangeLine" then l_change = l_change + 1 end
+  if d.hl_group == "SuperMarkdownDiffSplitChangeOldWord" then l_old_word = l_old_word + 1 end
+end
+local r_moved, r_change, r_new_word = 0, 0, 0
+for _, m in ipairs(mv_right_marks) do
+  local d = m[4]
+  if d.line_hl_group == "SuperMarkdownDiffSplitMoveLine" then r_moved = r_moved + 1 end
+  if d.line_hl_group == "SuperMarkdownDiffSplitChangeLine" then r_change = r_change + 1 end
+  if d.hl_group == "SuperMarkdownDiffSplitChangeNewWord" then r_new_word = r_new_word + 1 end
+end
+assert_eq(l_moved, 1, "Left pane marks relocated bullet as SplitMoveLine (not delete)")
+assert_eq(r_moved, 1, "Right pane marks relocated bullet as SplitMoveLine (not add)")
+assert_eq(l_change, 1, "Left pane marks '30 -> 5' line as SplitChangeLine")
+assert_eq(r_change, 1, "Right pane marks '30 -> 5' line as SplitChangeLine")
+assert_eq(l_old_word, 1, "Left pane highlights exact old word ('30') with SplitChangeOldWord")
+assert_eq(r_new_word, 1, "Right pane highlights exact new word ('5') with SplitChangeNewWord")
+
+diff.close_diff_split(mv_sess.tab)
+assert_eq(vim.o.diffopt, diffopt_before, "Closing side-by-side diff restores user's original diffopt cleanly")
+
+-- [Test 26] Wrapped-Line Horizontal Alignment Balancing & Clean Namespace Teardown
+print("\n[Test 26] Side-by-Side Wrapped-Line Alignment & Clean Teardown")
+local wrap_path = tmp_dir .. "/wrap_align.md"
+local wrap_orig = {
+  "## 1. Wrap Alignment",
+  "All legacy fallback handlers are invoked automatically whenever the primary upstream gateway fails completely.",
+  "## 2. Next Section",
+  "Unchanged trailing line.",
+}
+local wrap_new = {
+  "## 1. Wrap Alignment",
+  "Short edited line.",
+  "## 2. Next Section",
+  "Unchanged trailing line.",
+}
+vim.fn.writefile(wrap_orig, wrap_path)
+vim.fn.system(string.format("git -C %s add wrap_align.md && git -C %s commit -q -m 'add wrap_align'", vim.fn.shellescape(tmp_dir), vim.fn.shellescape(tmp_dir)))
+vim.fn.writefile(wrap_new, wrap_path)
+vim.cmd("edit " .. vim.fn.fnameescape(wrap_path))
+local wrap_buf = vim.api.nvim_get_current_buf()
+
+local w_sess = diff.open_diff_split(wrap_buf, "HEAD")
+assert_true(w_sess ~= nil, "Opened side-by-side diff for wrap-alignment check")
+assert_eq(vim.wo[w_sess.base_win].linebreak, true, "Left pane enables word-boundary linebreak")
+assert_eq(vim.wo[w_sess.source_win].linebreak, true, "Right pane enables word-boundary linebreak")
+assert_eq(vim.wo[w_sess.base_win].signcolumn, "yes", "Left pane pins signcolumn='yes' for symmetric gutter width")
+assert_eq(vim.wo[w_sess.source_win].signcolumn, "yes", "Right pane pins signcolumn='yes' for symmetric gutter width")
+vim.cmd("redraw!")
+local ns_align = vim.api.nvim_create_namespace("super_markdown_split_align")
+local right_align_marks = vim.api.nvim_buf_get_extmarks(wrap_buf, ns_align, 0, -1, { details = true })
+assert_true(#right_align_marks >= 1, "Shorter right-pane wrapped line receives alignment padding so Section 2 stays horizontally synced")
+
+diff.close_diff_split(w_sess.tab)
+local align_after_close = vim.api.nvim_buf_get_extmarks(wrap_buf, ns_align, 0, -1, {})
+assert_eq(#align_after_close, 0, "Closing side-by-side diff clears all NS_SPLIT_ALIGN padding extmarks from source buffer")
 
 -- Cleanup temp repo
 vim.fn.delete(tmp_dir, "rf")
