@@ -278,10 +278,10 @@ M.defaults = {
     max_ghost_lines = 12,        -- max ghost lines rendered inline per hunk before collapsing
   },
 
-  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in Neovim terminal split, external browser, or built-in split)
+  -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in external browser, Neovim terminal split, or built-in split)
   web_preview = {
     port = 0,                    -- 0 = auto-pick available localhost port
-    open_in = "nvim",            -- "nvim" (Carbonyl full browser in Neovim split) | "external" (OS browser) | "builtin" (native Neovim split preview)
+    open_in = "external",        -- "external" (OS browser with crisp HiDPI vector SVGs) | "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split preview)
     terminal_browser = "auto",   -- "auto" (detect carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
     split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float" | "only" (browser-only full window)

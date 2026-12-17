@@ -1049,11 +1049,6 @@ function M._build_html()
     .hljs-tag, .hljs-name, .tok-tag { color: var(--syn-tag); }
     .hljs-addition, .tok-add { color: var(--green); background: var(--add-bg); display: inline-block; width: 100%; }
     .hljs-deletion, .tok-del { color: var(--red); background: var(--del-bg); display: inline-block; width: 100%; }
-    .mermaid-source-drawer {
-      display: none; text-align: left; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; cursor: auto;
-    }
-    .mermaid-source-drawer.open { display: block; }
-    .mermaid-source-drawer pre { margin: 0; font-size: 12.5px; }
     #diff-base-select {
       background: var(--bg); color: var(--fg); border: 1px solid var(--border);
       border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; max-width: 170px;
@@ -1086,27 +1081,38 @@ function M._build_html()
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 42px 20px 20px;
       margin: 18px 0;
-      overflow: auto;
-      text-align: center;
-      cursor: zoom-in;
+      overflow: hidden;
     }
     .mermaid-wrap:hover { border-color: var(--accent); }
-    .mermaid-wrap svg { display: block; margin: 0 auto; max-width: none; height: auto; }
     .mermaid-toolbar {
-      position: sticky;
-      left: 0;
-      top: 0;
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--code-bg);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+    }
+    .mermaid-toolbar-left {
+      display: flex;
       align-items: center;
       gap: 6px;
-      margin: -32px 0 10px;
-      z-index: 5;
-      pointer-events: none;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
-    .mermaid-toolbar > * { pointer-events: auto; }
+    .mermaid-svg-badge {
+      color: var(--cyan);
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+    .mermaid-toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
     .mermaid-toolbar .zoom-pill {
       font-size: 11px;
       color: var(--muted);
@@ -1118,9 +1124,33 @@ function M._build_html()
       padding: 2px 8px;
       font-size: 11px;
       background: var(--bg);
-      opacity: 0.9;
+      opacity: 0.92;
     }
     .mermaid-toolbar button:hover { opacity: 1; }
+    .mermaid-viewport {
+      padding: 20px;
+      overflow: auto;
+      text-align: center;
+      cursor: zoom-in;
+    }
+    .mermaid-viewport svg {
+      display: block;
+      margin: 0 auto;
+      max-width: none;
+      height: auto;
+      shape-rendering: geometricPrecision;
+      text-rendering: geometricPrecision;
+    }
+    .mermaid-source-drawer {
+      display: none;
+      text-align: left;
+      border-top: 1px solid var(--border);
+      padding: 12px 16px;
+      background: var(--code-bg);
+      cursor: auto;
+    }
+    .mermaid-source-drawer.open { display: block; }
+    .mermaid-source-drawer pre { margin: 0; font-size: 12.5px; border: none; padding: 0; }
     #diff-panel {
       display: none;
       margin-bottom: 24px;
@@ -1192,6 +1222,8 @@ function M._build_html()
       max-width: none !important;
       max-height: none !important;
       min-width: 0 !important;
+      shape-rendering: geometricPrecision;
+      text-rendering: geometricPrecision;
     }
     #modal-close { font-size: 13px; padding: 4px 12px; }
   </style>
@@ -1233,6 +1265,7 @@ function M._build_html()
       <button onclick="zoomModal(1.25)" title="Zoom in (+)">+</button>
       <button onclick="fitModalZoom()" title="Fit to screen (f)">Fit</button>
       <button onclick="resetModalZoom()" title="Native 100% (0)">100%</button>
+      <button id="modal-download-svg" onclick="downloadModalSvg()" title="Download vector SVG">↓ SVG</button>
       <button id="modal-close" onclick="closeModal()">Close (Esc)</button>
     </div>
     <div id="modal-inner"><div id="modal-stage"></div></div>
@@ -1304,6 +1337,11 @@ function M._build_html()
         theme: "base",
         themeVariables: themeVars,
         securityLevel: "loose",
+        htmlLabels: false,
+        flowchart: { htmlLabels: false, useMaxWidth: false },
+        class: { htmlLabels: false },
+        state: { htmlLabels: false },
+        sequence: { useMaxWidth: false },
       });
     }
 
@@ -1556,6 +1594,10 @@ function M._build_html()
     function prepareSvg(svg) {
       if (!svg) return { w: 800, h: 450 };
       const size = getIntrinsicSize(svg);
+      if (!svg.getAttribute("viewBox")) {
+        svg.setAttribute("viewBox", `0 0 ${size.w} ${size.h}`);
+      }
+      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
       svg.removeAttribute("width");
       svg.removeAttribute("height");
       svg.style.maxWidth = "none";
@@ -1563,6 +1605,108 @@ function M._build_html()
       svg.style.maxHeight = "none";
       svg.style.transform = "";
       return size;
+    }
+
+    function escapeRegex(s) {
+      return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    // Rewrite root & descendant IDs inside an <svg> so all Mermaid <style> selectors
+    // (#old-id ...) and <defs>/<marker> url(#...) references remain intact and collision-free.
+    function scopeSvgIds(svgEl, newRootId) {
+      if (!svgEl) return svgEl;
+      const oldRootId = svgEl.getAttribute("id");
+      svgEl.setAttribute("id", newRootId);
+
+      const idMap = new Map();
+      svgEl.querySelectorAll("[id]").forEach((el) => {
+        const oldId = el.getAttribute("id");
+        if (!oldId) return;
+        const nextId = `${newRootId}__${oldId}`;
+        idMap.set(oldId, nextId);
+        el.setAttribute("id", nextId);
+      });
+
+      const rewriteUrlRefs = (val) => {
+        if (!val || !val.includes("#")) return val;
+        return val.replace(/url\(\s*(["']?)#([^)"']+)\1\s*\)/g, (m, q, refId) => {
+          const mapped = idMap.get(refId);
+          return mapped ? `url(${q}#${mapped}${q})` : m;
+        });
+      };
+
+      svgEl.querySelectorAll("style").forEach((styleEl) => {
+        let css = styleEl.textContent || "";
+        if (oldRootId) {
+          const rootRe = new RegExp(`#${escapeRegex(oldRootId)}(?=[{\\s.:,>~+\\[#\\)]|$)`, "g");
+          css = css.replace(rootRe, `#${newRootId}`);
+        }
+        if (idMap.size > 0) {
+          css = rewriteUrlRefs(css);
+        }
+        styleEl.textContent = css;
+      });
+
+      if (idMap.size > 0) {
+        const allNodes = [svgEl, ...svgEl.querySelectorAll("*")];
+        allNodes.forEach((el) => {
+          if (!el.attributes) return;
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name;
+            const val = attr.value;
+            if (!val) continue;
+            if ((name === "href" || name === "xlink:href") && val.startsWith("#")) {
+              const mapped = idMap.get(val.slice(1));
+              if (mapped) el.setAttribute(name, "#" + mapped);
+            } else if (val.includes("url(")) {
+              const nextVal = rewriteUrlRefs(val);
+              if (nextVal !== val) el.setAttribute(name, nextVal);
+            }
+          }
+        });
+      }
+      return svgEl;
+    }
+
+    function cloneSvgWithScopedIds(sourceSvg) {
+      const clone = sourceSvg.cloneNode(true);
+      scopeSvgIds(clone, "modal-svg-" + (++diagramIdx));
+      if (sourceSvg.dataset.baseWidth && sourceSvg.dataset.baseHeight) {
+        clone.dataset.baseWidth = sourceSvg.dataset.baseWidth;
+        clone.dataset.baseHeight = sourceSvg.dataset.baseHeight;
+      }
+      prepareSvg(clone);
+      return clone;
+    }
+
+    function downloadSvgElement(svgEl, nameHint) {
+      if (!svgEl || !svgEl.tagName || svgEl.tagName.toLowerCase() !== "svg") return;
+      const exportClone = svgEl.cloneNode(true);
+      const { w, h } = getIntrinsicSize(svgEl);
+      exportClone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      exportClone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+      exportClone.setAttribute("width", String(Math.round(w)));
+      exportClone.setAttribute("height", String(Math.round(h)));
+      exportClone.style.width = "";
+      exportClone.style.height = "";
+      const serializer = new XMLSerializer();
+      const svgText = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(exportClone);
+      const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = (nameHint || "mermaid-diagram") + ".svg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    }
+
+    function downloadModalSvg() {
+      const el = getModalTarget();
+      if (el && el.tagName && el.tagName.toLowerCase() === "svg") {
+        downloadSvgElement(el, "mermaid-diagram");
+      }
     }
 
     function applyElementZoom(el, zoom) {
@@ -1625,17 +1769,20 @@ function M._build_html()
     function openModalWithElement(sourceEl) {
       const modal = document.getElementById("modal");
       const stage = document.getElementById("modal-stage");
+      const dlBtn = document.getElementById("modal-download-svg");
       if (!sourceEl || !modal || !stage) return;
       stage.innerHTML = "";
-      const clone = sourceEl.cloneNode(true);
-      if (clone.tagName && clone.tagName.toLowerCase() === "svg") {
-        clone.removeAttribute("id");
-        prepareSvg(clone);
+      let clone;
+      const isSvg = sourceEl.tagName && sourceEl.tagName.toLowerCase() === "svg";
+      if (isSvg) {
+        clone = cloneSvgWithScopedIds(sourceEl);
       } else {
+        clone = sourceEl.cloneNode(true);
         clone.style.margin = "0";
         clone.style.cursor = "inherit";
         getIntrinsicSize(clone);
       }
+      if (dlBtn) dlBtn.style.display = isSvg ? "" : "none";
       stage.appendChild(clone);
       modal.classList.add("open");
       fitModalZoom();
@@ -1738,7 +1885,7 @@ function M._build_html()
         const cleanLang = language.trim().toLowerCase();
         if (cleanLang === "mermaid") {
           const id = "mmd-" + (++diagramIdx);
-          return `<div class="mermaid-wrap" data-mermaid-id="${id}"><div class="sm-mermaid" id="${id}">${escapeHtml(text)}</div></div>`;
+          return `<div class="mermaid-wrap" data-mermaid-id="${id}"><div class="mermaid-viewport"><div class="sm-mermaid" id="${id}">${escapeHtml(text)}</div></div></div>`;
         }
         const highlighted = highlightCode(text, cleanLang);
         const langLabel = cleanLang || "code";
@@ -1768,84 +1915,116 @@ function M._build_html()
         img.onclick = () => openModalWithElement(img);
       });
 
-      // Render Mermaid SVGs with crisp inline zoom controls & click-to-zoom modal
-      if (window.mermaid) {
-        const nodes = el.querySelectorAll(".sm-mermaid");
-        for (const node of nodes) {
-          if (myToken !== renderToken) return;
-          try {
-            const code = node.textContent;
-            const { svg } = await mermaid.render("svg-" + (++diagramIdx), code);
-            if (myToken !== renderToken) return;
-            node.innerHTML = svg;
-            const wrap = node.parentElement;
-            const svgEl = node.querySelector("svg");
-            if (!svgEl || !wrap) continue;
-
-            const { w: baseW, h: baseH } = prepareSvg(svgEl);
-            const availW = Math.max(360, wrap.clientWidth - 40);
-            const maxInlineH = Math.max(540, Math.round(window.innerHeight * 0.72));
-            // Default inline zoom: fill available width cleanly (and scale up small diagrams so text is readable)
-            let inlineZoom = computeFitZoom(baseW, baseH, availW, maxInlineH, 1.8);
-            if (baseW >= availW) {
-              inlineZoom = Math.max(0.75, availW / baseW);
+      // Render Mermaid diagrams as pure vector SVGs (client Mermaid.js with local mmdc SVG fallback)
+      const nodes = el.querySelectorAll(".sm-mermaid");
+      let mmdOrdinal = 0;
+      for (const node of nodes) {
+        if (myToken !== renderToken) return;
+        mmdOrdinal++;
+        const code = node.textContent;
+        const viewport = node.parentElement;
+        const wrap = viewport ? viewport.parentElement : null;
+        if (!wrap || !viewport) continue;
+        try {
+          let svgMarkup = "";
+          let svgEngine = "SVG";
+          if (window.mermaid) {
+            const rendered = await mermaid.render("svg-" + (++diagramIdx), code);
+            svgMarkup = rendered && rendered.svg ? rendered.svg : "";
+          } else {
+            const curTheme = document.body.classList.contains("light") ? "light" : "dark";
+            const res = await fetch("/api/mermaid.svg?theme=" + encodeURIComponent(curTheme), {
+              method: "POST",
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+              body: code,
+              cache: "no-store",
+            });
+            if (!res.ok) {
+              throw new Error(await res.text() || "Mermaid SVG render failed");
             }
-
-            const toolbar = document.createElement("div");
-            toolbar.className = "mermaid-toolbar";
-            const btnOut = document.createElement("button");
-            btnOut.textContent = "−";
-            btnOut.title = "Zoom out";
-            const lbl = document.createElement("span");
-            lbl.className = "zoom-pill";
-            const btnIn = document.createElement("button");
-            btnIn.textContent = "+";
-            btnIn.title = "Zoom in";
-            const btnFit = document.createElement("button");
-            btnFit.textContent = "Fit";
-            btnFit.title = "Fit to container";
-            const btnSource = document.createElement("button");
-            btnSource.textContent = "</> Source";
-            btnSource.title = "Toggle color-highlighted Mermaid source code";
-            const btnExpand = document.createElement("button");
-            btnExpand.textContent = "⤢ Expand";
-            btnExpand.title = "Open full-screen zoom & pan viewer";
-
-            const srcDrawer = document.createElement("div");
-            srcDrawer.className = "mermaid-source-drawer";
-            srcDrawer.innerHTML = `<pre><code class="hljs language-mermaid">${highlightMermaidSource(code)}</code></pre>`;
-            srcDrawer.onclick = (e) => e.stopPropagation();
-
-            const setInlineZoom = (z) => {
-              inlineZoom = Math.max(0.25, Math.min(8.0, z));
-              applyElementZoom(svgEl, inlineZoom);
-              lbl.textContent = `${Math.round(inlineZoom * 100)}%`;
-            };
-
-            btnOut.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom / 1.25); };
-            btnIn.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom * 1.25); };
-            btnFit.onclick = (e) => {
-              e.stopPropagation();
-              const cw = Math.max(360, wrap.clientWidth - 40);
-              setInlineZoom(computeFitZoom(baseW, baseH, cw, maxInlineH, 1.8));
-            };
-            btnSource.onclick = (e) => {
-              e.stopPropagation();
-              srcDrawer.classList.toggle("open");
-              btnSource.classList.toggle("active", srcDrawer.classList.contains("open"));
-            };
-            btnExpand.onclick = (e) => { e.stopPropagation(); openModalWithElement(svgEl); };
-            toolbar.onclick = (e) => e.stopPropagation();
-            toolbar.append(btnOut, lbl, btnIn, btnFit, btnSource, btnExpand);
-            wrap.insertBefore(toolbar, node);
-            wrap.appendChild(srcDrawer);
-
-            setInlineZoom(inlineZoom);
-            wrap.onclick = () => openModalWithElement(svgEl);
-          } catch (err) {
-            if (myToken !== renderToken) return;
-            node.innerHTML = `<pre style="color:var(--red);text-align:left;">Mermaid render error: ${escapeHtml(err.message || err)}</pre>`;
+            svgMarkup = await res.text();
+            svgEngine = "SVG (local mmdc)";
           }
+          if (myToken !== renderToken) return;
+          node.innerHTML = svgMarkup;
+          const svgEl = node.querySelector("svg");
+          if (!svgEl) continue;
+
+          scopeSvgIds(svgEl, "svg-" + (++diagramIdx));
+          const { w: baseW, h: baseH } = prepareSvg(svgEl);
+          const availW = Math.max(320, viewport.clientWidth - 40);
+          const maxInlineH = Math.max(520, Math.round(window.innerHeight * 0.72));
+          let inlineZoom = computeFitZoom(baseW, baseH, availW, maxInlineH, 1.5);
+
+          const toolbar = document.createElement("div");
+          toolbar.className = "mermaid-toolbar";
+          const left = document.createElement("div");
+          left.className = "mermaid-toolbar-left";
+          left.innerHTML = `<span class="mermaid-svg-badge">${escapeHtml(svgEngine)}</span><span>Diagram ${mmdOrdinal}</span>`;
+
+          const actions = document.createElement("div");
+          actions.className = "mermaid-toolbar-actions";
+          const btnOut = document.createElement("button");
+          btnOut.textContent = "−";
+          btnOut.title = "Zoom out";
+          const lbl = document.createElement("span");
+          lbl.className = "zoom-pill";
+          const btnIn = document.createElement("button");
+          btnIn.textContent = "+";
+          btnIn.title = "Zoom in";
+          const btnFit = document.createElement("button");
+          btnFit.textContent = "Fit";
+          btnFit.title = "Fit to container";
+          const btn100 = document.createElement("button");
+          btn100.textContent = "100%";
+          btn100.title = "Native 100% scale";
+          const btnSaveSvg = document.createElement("button");
+          btnSaveSvg.textContent = "↓ SVG";
+          btnSaveSvg.title = "Download vector SVG";
+          const btnSource = document.createElement("button");
+          btnSource.textContent = "</> Source";
+          btnSource.title = "Toggle color-highlighted Mermaid source code";
+          const btnExpand = document.createElement("button");
+          btnExpand.textContent = "⤢ Expand";
+          btnExpand.title = "Open full-screen vector zoom & pan viewer";
+
+          const srcDrawer = document.createElement("div");
+          srcDrawer.className = "mermaid-source-drawer";
+          srcDrawer.innerHTML = `<pre><code class="hljs language-mermaid">${highlightMermaidSource(code)}</code></pre>`;
+          srcDrawer.onclick = (e) => e.stopPropagation();
+
+          const setInlineZoom = (z) => {
+            inlineZoom = Math.max(0.25, Math.min(8.0, z));
+            applyElementZoom(svgEl, inlineZoom);
+            lbl.textContent = `${Math.round(inlineZoom * 100)}%`;
+          };
+
+          btnOut.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom / 1.25); };
+          btnIn.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom * 1.25); };
+          btnFit.onclick = (e) => {
+            e.stopPropagation();
+            const cw = Math.max(320, viewport.clientWidth - 40);
+            setInlineZoom(computeFitZoom(baseW, baseH, cw, maxInlineH, 1.5));
+          };
+          btn100.onclick = (e) => { e.stopPropagation(); setInlineZoom(1.0); };
+          btnSaveSvg.onclick = (e) => { e.stopPropagation(); downloadSvgElement(svgEl, `diagram-${mmdOrdinal}`); };
+          btnSource.onclick = (e) => {
+            e.stopPropagation();
+            srcDrawer.classList.toggle("open");
+            btnSource.classList.toggle("active", srcDrawer.classList.contains("open"));
+          };
+          btnExpand.onclick = (e) => { e.stopPropagation(); openModalWithElement(svgEl); };
+          toolbar.onclick = (e) => e.stopPropagation();
+          actions.append(btnOut, lbl, btnIn, btnFit, btn100, btnSaveSvg, btnSource, btnExpand);
+          toolbar.append(left, actions);
+          wrap.insertBefore(toolbar, viewport);
+          wrap.appendChild(srcDrawer);
+
+          setInlineZoom(inlineZoom);
+          viewport.onclick = () => openModalWithElement(svgEl);
+        } catch (err) {
+          if (myToken !== renderToken) return;
+          node.innerHTML = `<pre style="color:var(--red);text-align:left;">Mermaid render error: ${escapeHtml(err.message || err)}</pre>`;
         }
       }
     }
@@ -1963,7 +2142,7 @@ function M.start(bufnr, opts)
       return opts.open_in
     end
     local web_cfg = (config.options and config.options.web_preview) or {}
-    local mode = web_cfg.open_in or "nvim"
+    local mode = web_cfg.open_in or "external"
     if mode == "pane" then
       return "builtin"
     end
@@ -2034,51 +2213,89 @@ function M.start(bufnr, opts)
     if not client then return end
     tcp:accept(client)
     local req_buf = ""
+    local handled = false
+    local function send_and_close(resp)
+      pcall(function()
+        client:write(resp, function()
+          pcall(function() client:shutdown() end)
+          pcall(function() client:close() end)
+        end)
+      end)
+    end
     client:read_start(function(rerr, chunk)
       if rerr or not chunk then
         pcall(function() client:close() end)
         return
       end
+      if handled then return end
       req_buf = req_buf .. chunk
-      if req_buf:find("\r\n\r\n", 1, true) then
-        local raw_target = req_buf:match("^%u+%s+([^%s]+)") or "/"
-        local path, query = raw_target:match("^([^%?]+)%??(.*)$")
-        path = path or "/"
-        vim.schedule(function()
-          local resp
-          if path == "/api/state" then
-            resp = http_response("200 OK", "application/json", get_state_payload())
-          elseif path == "/api/diff_base" then
-            local ref_enc = (query or ""):match("ref=([^&]+)")
-            local ref = url_decode(ref_enc)
-            if ref ~= "" then
-              local target_buf = (active_buf and vim.api.nvim_buf_is_valid(active_buf)) and active_buf or vim.api.nvim_get_current_buf()
-              pcall(function()
-                local spec_diff = require("super-markdown.spec.diff")
-                spec_diff.invalidate_cache(target_buf)
-                spec_diff.render(target_buf, { base_ref = ref })
-              end)
-              active_version = active_version + 1
-            end
-            resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, base_ref = ref }))
-          elseif path == "/api/close" then
-            resp = http_response("200 OK", "application/json", '{"closed":true}')
-            vim.schedule(function()
-              M.stop()
-            end)
-          elseif path == "/" or path == "/index.html" then
-            resp = http_response("200 OK", "text/html", M._build_html())
-          else
-            resp = http_response("404 Not Found", "text/plain", "Not Found")
-          end
-          pcall(function()
-            client:write(resp, function()
-              pcall(function() client:shutdown() end)
-              pcall(function() client:close() end)
-            end)
-          end)
-        end)
+      local header_end = req_buf:find("\r\n\r\n", 1, true)
+      if not header_end then return end
+      local header_block = req_buf:sub(1, header_end - 1)
+      local content_len = tonumber(header_block:lower():match("content%-length:%s*(%d+)")) or 0
+      local body_start = header_end + 4
+      if #req_buf < body_start + content_len - 1 then
+        return
       end
+      handled = true
+      local req_body = content_len > 0 and req_buf:sub(body_start, body_start + content_len - 1) or ""
+      local raw_target = header_block:match("^%u+%s+([^%s]+)") or "/"
+      local path, query = raw_target:match("^([^%?]+)%??(.*)$")
+      path = path or "/"
+      vim.schedule(function()
+        if path == "/api/mermaid.svg" then
+          local mmdc = require("super-markdown.mermaid.mmdc")
+          local theme_q = url_decode((query or ""):match("theme=([^&]+)"))
+          local theme = (theme_q == "light" or theme_q == "dark") and theme_q or (vim.o.background == "light" and "light" or "dark")
+          if req_body == "" then
+            send_and_close(http_response("400 Bad Request", "text/plain", "Empty Mermaid diagram"))
+            return
+          end
+          mmdc.compile_svg(req_body, { theme = theme }, function(merr, res)
+            if merr or not (res and res.svg and vim.fn.filereadable(res.svg) == 1) then
+              send_and_close(http_response("500 Internal Server Error", "text/plain", tostring(merr or "SVG compilation failed")))
+              return
+            end
+            local f = io.open(res.svg, "r")
+            local svg_data = f and f:read("*a") or ""
+            if f then f:close() end
+            if svg_data == "" then
+              send_and_close(http_response("500 Internal Server Error", "text/plain", "Empty SVG output"))
+              return
+            end
+            send_and_close(http_response("200 OK", "image/svg+xml", svg_data))
+          end)
+          return
+        end
+
+        local resp
+        if path == "/api/state" then
+          resp = http_response("200 OK", "application/json", get_state_payload())
+        elseif path == "/api/diff_base" then
+          local ref_enc = (query or ""):match("ref=([^&]+)")
+          local ref = url_decode(ref_enc)
+          if ref ~= "" then
+            local target_buf = (active_buf and vim.api.nvim_buf_is_valid(active_buf)) and active_buf or vim.api.nvim_get_current_buf()
+            pcall(function()
+              local spec_diff = require("super-markdown.spec.diff")
+              spec_diff.invalidate_cache(target_buf)
+              spec_diff.render(target_buf, { base_ref = ref })
+            end)
+            active_version = active_version + 1
+          end
+          resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, base_ref = ref }))
+        elseif path == "/api/close" then
+          resp = http_response("200 OK", "application/json", '{"closed":true}')
+          vim.schedule(function()
+            M.stop()
+          end)
+        elseif path == "/" or path == "/index.html" then
+          resp = http_response("200 OK", "text/html", M._build_html())
+        else
+          resp = http_response("404 Not Found", "text/plain", "Not Found")
+        end
+        send_and_close(resp)
+      end)
     end)
   end)
 
@@ -2117,14 +2334,14 @@ end
 --- @return string active_mode
 function M.set_open_in(mode)
   config.options.web_preview = config.options.web_preview or {}
-  local cur = config.options.web_preview.open_in or "nvim"
+  local cur = config.options.web_preview.open_in or "external"
   local valid = { nvim = "nvim", external = "external", builtin = "builtin", pane = "builtin" }
   local next_mode
   if not mode or mode == "" or mode == "cycle" or mode == "toggle" then
     local order = { "nvim", "builtin", "external" }
     local idx = 1
     for i, m in ipairs(order) do
-      if m == (valid[cur] or "nvim") then
+      if m == (valid[cur] or "external") then
         idx = i
         break
       end

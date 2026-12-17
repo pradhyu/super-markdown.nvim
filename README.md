@@ -84,9 +84,9 @@ Choose between the **built-in native Neovim split preview** and a **full Chromiu
   - **Interval Auto-Refresh (`<leader>ma` / `:SuperMarkdown auto_refresh`)**: Automatically reloads external / AI-agent file edits.
 - **Full Browser Live Preview Inside Neovim (`<leader>mW` / `<leader>mB` / `:SuperMarkdown web`)**:
   - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible **TOC outline sidebar**, **Git Diff drawer**, light/dark theme toggle, and live cursor scroll sync.
-  - **In-Neovim `:terminal` Split (`open_in = "nvim"`, default)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
+  - **External Browser Mode (`open_in = "external"`, default, or `:SuperMarkdown web_external`)**: Opens the live preview in your OS browser for true HiDPI vector Mermaid SVGs (or a chromeless side-by-side app window via `<leader>mB` / `:SuperMarkdown web_side`).
+  - **In-Neovim `:terminal` Split (`open_in = "nvim"` or `:SuperMarkdown web_nvim`)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
   - **Browser-Only Mode (`<leader>mO` / `:SuperMarkdown web_only` / `split = "only"`)**: Opens the in-Neovim Carbonyl browser full-window (hiding the editor split) for pure browser reading inside Neovim; press `e` or `o` in Normal mode to bring the editor split back, or `q` to close and return to your Markdown buffer.
-  - **External Browser Mode (`open_in = "external"` or `:SuperMarkdown web_external`)**: Opens the live preview in your OS browser (or a chromeless side-by-side app window via `<leader>mB` / `:SuperMarkdown web_side`).
   - **Built-in Split Fallback (`open_in = "builtin"`)**: Routes web preview commands directly to the native Neovim split preview pane.
   - **Runtime Mode Switching**: Switch on the fly with `:SuperMarkdown web_mode [nvim|builtin|external|cycle]`, or invoke a specific target with `:SuperMarkdown web_nvim`, `:SuperMarkdown web_external`, or `:SuperMarkdown preview_builtin`.
   - **VS Code Handoff (`<leader>mC` / `:SuperMarkdown vscode`)**: Opens the current Markdown file in VS Code at your exact cursor `line:col`.
@@ -260,7 +260,7 @@ As markdowns have become the **new executable code for specifications written by
       width = 0.5,
     },
     web_preview = {
-      open_in = "nvim",          -- "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split) | "external" (OS browser)
+      open_in = "external",      -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split)
       terminal_browser = "auto", -- "auto" (detects carbonyl) | binary name or path
       terminal_browser_args = {},-- e.g. { "--fps=30", "--zoom=100" }
       split = "vsplit",          -- "vsplit" | "split" | "tab" | "float" | "only" (browser-only full window)
@@ -435,7 +435,7 @@ require("super-markdown").setup({
   -- Live Local Web Preview (real Mermaid.js SVGs + Git Diff in Neovim terminal split, external browser, or built-in split)
   web_preview = {
     port = 0,                    -- 0 = auto-pick available localhost port
-    open_in = "nvim",            -- "nvim" (Carbonyl full browser in Neovim split) | "builtin" (native Neovim split) | "external" (OS browser)
+    open_in = "external",        -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl full browser in Neovim split) | "builtin" (native Neovim split)
     terminal_browser = "auto",   -- "auto" (detects carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
     split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"

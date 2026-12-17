@@ -35,6 +35,12 @@ assert_true(html:find("marked.min.js", 1, true) ~= nil, "HTML includes Marked.js
 assert_true(html:find("/api/state", 1, true) ~= nil, "HTML polls /api/state for live reload")
 assert_true(html:find("diff-panel", 1, true) ~= nil, "HTML includes Git Diff panel")
 assert_true(html:find("prepareSvg", 1, true) ~= nil, "HTML normalizes Mermaid SVG viewBox dimensions for crisp vector zoom")
+assert_true(html:find("htmlLabels: false", 1, true) ~= nil, "HTML configures pure vector SVG Mermaid labels (no foreignObject)")
+assert_true(html:find("cloneSvgWithScopedIds", 1, true) ~= nil, "HTML scopes Mermaid SVG root & marker IDs for zoom mode")
+assert_true(html:find("scopeSvgIds", 1, true) ~= nil, "HTML scopes inline & fallback Mermaid SVG IDs to avoid collisions")
+assert_true(html:find("mermaid-viewport", 1, true) ~= nil, "HTML isolates Mermaid SVG viewport from toolbar")
+assert_true(html:find("modal-download-svg", 1, true) ~= nil, "HTML includes vector SVG download in zoom modal")
+assert_true(html:find("/api/mermaid.svg", 1, true) ~= nil, "HTML includes local mmdc SVG fallback endpoint")
 assert_true(html:find("modal-stage", 1, true) ~= nil, "HTML includes full-viewport modal stage for zoom & pan")
 assert_true(html:find("mermaid-toolbar", 1, true) ~= nil, "HTML includes inline diagram zoom toolbar")
 assert_true(html:find("toggleWide", 1, true) ~= nil, "HTML includes Wide layout toggle")
@@ -102,6 +108,9 @@ local base_resp = http_get(port, "/api/diff_base?ref=HEAD")
 assert_true(base_resp:find("HTTP/1.1 200 OK", 1, true) ~= nil, "GET /api/diff_base?ref=HEAD returned 200 OK")
 assert_true(base_resp:find('"base_ref":%s*"HEAD"') ~= nil, "GET /api/diff_base echoed requested base_ref")
 
+local empty_svg_resp = http_get(port, "/api/mermaid.svg?theme=dark")
+assert_true(empty_svg_resp:find("HTTP/1.1 400 Bad Request", 1, true) ~= nil, "Empty /api/mermaid.svg request returns 400 Bad Request")
+
 web.stop(true)
 assert_eq(web.is_running(), false, "web.stop() shut down server cleanly")
 
@@ -167,6 +176,7 @@ assert_eq(web.set_open_in("external"), "external", "set_open_in('external') sets
 assert_eq(web.set_open_in("builtin"), "builtin", "set_open_in('builtin') sets built-in split preview mode")
 assert_eq(web.set_open_in("cycle"), "external", "set_open_in('cycle') cycles builtin -> external")
 sm.setup({})
+assert_eq(require("super-markdown.config").options.web_preview.open_in, "external", "Default web_preview.open_in is 'external' for crisp vector SVGs")
 
 -- [Test 3.7] Browser-only mode (full-window in-Neovim browser + toggle editor split + safe close)
 print("\n[Test 3.7] Browser-only mode (full-window in-Neovim browser)")
