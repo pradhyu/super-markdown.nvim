@@ -239,4 +239,77 @@ function M.preview()
   return { win = preview_win, buf = preview_buf, ref = ref }
 end
 
+--- Return trimmed URL if text is a single-line http(s) URL, else nil
+--- @param text string|nil
+--- @return string|nil
+function M.extract_url(text)
+  if type(text) ~= "string" then return nil end
+  local trimmed = vim.trim(text)
+  if trimmed == "" or trimmed:find("[\r\n]") then
+    return nil
+  end
+  if trimmed:match("^https?://%S+$") then
+    return trimmed
+  end
+  return nil
+end
+
+--- Format a smart markdown link when pasting a URL over selected text
+--- @param selection string
+--- @param clip_text string|nil
+--- @return string|nil formatted_link
+function M.format_link_paste(selection, clip_text)
+  if type(selection) ~= "string" then return nil end
+  if selection == "" or selection:find("[\r\n]") then return nil end
+  local url = M.extract_url(clip_text)
+  if not url then return nil end
+  -- Don't double-wrap if selection is already a full markdown link
+  if selection:match("^%[.-%]%(.-%)$") then return nil end
+  return string.format("[%s](%s)", selection, url)
+end
+
+--- Smart visual-mode paste: if the paste register contains a URL and selection is single-line text,
+--- wrap the selection into `[selection](url)`. Otherwise fall through to normal visual paste.
+--- @param register string|nil
+--- @return boolean wrapped
+function M.smart_paste(register)
+  local reg = (type(register) == "string" and register ~= "") and register or vim.v.register
+  if not reg or reg == "" then
+    reg = '"'
+  end
+
+  local clip = vim.fn.getreg(reg)
+  local url = M.extract_url(clip)
+  local mode = vim.fn.mode()
+
+  if url and mode == "v" then
+    local p1 = vim.fn.getpos("v")
+    local p2 = vim.fn.getpos(".")
+    if p1[2] == p2[2] then
+      local bufnr = vim.api.nvim_get_current_buf()
+      local lnum = p1[2]
+      local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
+      local s_col = math.min(p1[3], p2[3])
+      local e_col = math.max(p1[3], p2[3])
+      -- Include full UTF-8 character at end column
+      local end_char_len = vim.fn.strlen(vim.fn.strcharpart(line:sub(e_col), 0, 1))
+      local e_byte = math.min(#line, e_col + math.max(1, end_char_len) - 1)
+      local selected = line:sub(s_col, e_byte)
+      local formatted = M.format_link_paste(selected, url)
+      if formatted then
+        local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
+        vim.api.nvim_feedkeys(esc, "nx", false)
+        vim.api.nvim_buf_set_text(bufnr, lnum - 1, s_col - 1, lnum - 1, e_byte, { formatted })
+        pcall(vim.api.nvim_win_set_cursor, 0, { lnum, s_col - 1 + #formatted - 1 })
+        return true
+      end
+    end
+  end
+
+  -- Normal visual paste fallback
+  local keys = vim.api.nvim_replace_termcodes('"' .. reg .. "p", true, false, true)
+  vim.api.nvim_feedkeys(keys, "n", false)
+  return false
+end
+
 return M

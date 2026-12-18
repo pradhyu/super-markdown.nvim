@@ -1120,11 +1120,28 @@ local diff_compute_cache = {} -- bufnr -> { tick = number, base_ref = string, st
 local GIT_HEAD_TTL_NS = 30 * 1e9 -- 30s fallback TTL when git_dir mtime unavailable
 local BRANCHES_TTL_NS = 30 * 1e9
 
+local function compute_rel_path_fs(file_path, root)
+  local abs_file = vim.fn.fnamemodify(file_path, ":p")
+  local norm_root = root:gsub("/+$", "") .. "/"
+  if vim.startswith(abs_file, norm_root) then
+    return abs_file:sub(#norm_root + 1)
+  end
+  local real_file = (vim.uv and vim.uv.fs_realpath and vim.uv.fs_realpath(abs_file)) or abs_file
+  local real_root = ((vim.uv and vim.uv.fs_realpath and vim.uv.fs_realpath(root)) or root):gsub("/+$", "") .. "/"
+  if vim.startswith(real_file, real_root) then
+    return real_file:sub(#real_root + 1)
+  end
+  return ""
+end
+
+local git_info_inflight = {} -- file_path -> boolean
+
 --- Resolve git repository info for a file path (pure-libuv git root + cached rel_path)
 --- @param file_path string
 --- @param force? boolean
+--- @param non_blocking? boolean
 --- @return table ginfo
-local function get_git_info(file_path, force)
+local function get_git_info(file_path, force, non_blocking)
   if not file_path or file_path == "" then
     return { is_git = false, dir = "", root = "", git_dir = nil, rel_path = "", tracked = false }
   end
@@ -1137,7 +1154,7 @@ local function get_git_info(file_path, force)
   if not vim.env.GIT_DIR and not vim.env.GIT_WORK_TREE then
     root, git_dir = find_git_root_and_dir_fs(dir)
   end
-  if not root then
+  if not root and not non_blocking then
     local out, code = run_git_sync({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
     if code == 0 then
       root = vim.trim(out)
@@ -1153,22 +1170,31 @@ local function get_git_info(file_path, force)
   local tracked = false
 
   if is_git then
-    local ls_out, ls_code = run_git_sync({ "git", "-C", dir, "ls-files", "--full-name", "--", file_path })
-    rel_path = (ls_code == 0) and vim.trim(ls_out) or ""
-    if rel_path ~= "" then
-      tracked = true
+    if non_blocking then
+      rel_path = compute_rel_path_fs(file_path, root)
+      tracked = (rel_path ~= "")
+      if not git_info_inflight[file_path] then
+        git_info_inflight[file_path] = true
+        run_git_async({ "git", "-C", dir, "ls-files", "--full-name", "--", file_path }, function(ls_out, ls_code)
+          git_info_inflight[file_path] = nil
+          local cached = git_file_cache[file_path]
+          if not cached then return end
+          local exact = (ls_code == 0) and vim.trim(ls_out) or ""
+          if exact ~= "" then
+            cached.rel_path = exact
+            cached.tracked = true
+          else
+            cached.tracked = false
+          end
+        end)
+      end
     else
-      -- Untracked file inside git worktree: compute repo-relative path from toplevel
-      local abs_file = vim.fn.fnamemodify(file_path, ":p")
-      local norm_root = root:gsub("/+$", "") .. "/"
-      if vim.startswith(abs_file, norm_root) then
-        rel_path = abs_file:sub(#norm_root + 1)
+      local ls_out, ls_code = run_git_sync({ "git", "-C", dir, "ls-files", "--full-name", "--", file_path })
+      rel_path = (ls_code == 0) and vim.trim(ls_out) or ""
+      if rel_path ~= "" then
+        tracked = true
       else
-        local real_file = vim.uv.fs_realpath(abs_file) or abs_file
-        local real_root = (vim.uv.fs_realpath(root) or root):gsub("/+$", "") .. "/"
-        if vim.startswith(real_file, real_root) then
-          rel_path = real_file:sub(#real_root + 1)
-        end
+        rel_path = compute_rel_path_fs(file_path, root)
       end
     end
   end
@@ -1327,6 +1353,15 @@ local function refresh_base_lines_async(bufnr, file_path, ginfo, base_ref, head_
             focus_mod.invalidate_cache(bufnr)
           end
         end)
+        local st = diff_states[bufnr]
+        if st and st.enabled then
+          pcall(M.render, bufnr, {
+            base_ref = st.base_ref,
+            show_inline_deleted = st.show_inline_deleted,
+            split_green_mode = st.split_green_mode == true,
+            non_blocking = true,
+          })
+        end
         pcall(vim.cmd, "redrawstatus")
       end
     end)
@@ -1399,7 +1434,7 @@ function M.get_base_lines(bufnr, base_ref, opts)
   end
 
   local now = vim.uv.hrtime()
-  local ginfo = get_git_info(file_path, false)
+  local ginfo = get_git_info(file_path, false, opts.non_blocking)
 
   if ginfo.is_git and ginfo.rel_path ~= "" then
     local head_key = file_path .. ":" .. base_ref
@@ -1461,7 +1496,7 @@ function M.get_staged_summary(bufnr, opts)
   if not vim.api.nvim_buf_is_valid(bufnr) then return nil end
   local file_path = vim.api.nvim_buf_get_name(bufnr)
   if file_path == "" then return nil end
-  local ginfo = get_git_info(file_path, false)
+  local ginfo = get_git_info(file_path, false, opts and opts.non_blocking)
   if not (ginfo.is_git and ginfo.rel_path ~= "") then return nil end
 
   local now = vim.uv.hrtime()
@@ -1505,7 +1540,7 @@ function M.compute_diff(bufnr, base_ref, opts)
   end
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local now = vim.uv.hrtime()
-  local ginfo = (file_path ~= "") and get_git_info(file_path, false) or nil
+  local ginfo = (file_path ~= "") and get_git_info(file_path, false, opts and opts.non_blocking) or nil
   local state_sig = (ginfo and ginfo.is_git) and git_state_sig(ginfo.git_dir) or nil
   local dc = diff_compute_cache[bufnr]
   if dc and dc.tick == tick and dc.base_ref == base_ref and is_cache_fresh(dc, state_sig, now, GIT_HEAD_TTL_NS) then
@@ -2129,6 +2164,7 @@ local function attach_live_refresh(bufnr)
         base_ref = st.base_ref,
         show_inline_deleted = st.show_inline_deleted,
         split_green_mode = st.split_green_mode == true,
+        non_blocking = (#vim.api.nvim_list_uis() > 0),
       })
     end
   end
@@ -2194,7 +2230,7 @@ function M.render(bufnr, opts)
     split_green_mode = prev.split_green_mode == true
   end
 
-  local hunks, stats = M.compute_diff(bufnr, base_ref)
+  local hunks, stats = M.compute_diff(bufnr, base_ref, { non_blocking = opts.non_blocking })
   diff_states[bufnr] = {
     enabled = true,
     base_ref = base_ref,
@@ -3187,7 +3223,7 @@ function M.open_diff_dashboard(bufnr, base_ref, opts)
   opts = opts or {}
   base_ref = base_ref or (diff_states[bufnr] and diff_states[bufnr].base_ref) or get_diff_opts().base_ref
   local filter_high = opts.filter_high_signal == true
-  local hunks, stats = M.compute_diff(bufnr, base_ref)
+  local hunks, stats = M.compute_diff(bufnr, base_ref, { non_blocking = opts.non_blocking })
   local analysis = analyzer.analyze(bufnr)
   local sec_diffs = M.get_section_diffs(bufnr, base_ref)
   local sec_changes = M.get_section_changes(bufnr, base_ref)

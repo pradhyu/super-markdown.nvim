@@ -89,6 +89,35 @@ vim.system({ "git", "-C", tmp_repo, "add", "spec.md" }):wait()
 local staged2 = spec_diff.get_staged_summary(buf)
 assert_true(staged2 ~= nil and staged2.hunk_count == 1, "get_staged_summary invalidates immediately when .git/index changes")
 
+-- Verify cold-cache non_blocking live-edit diff NEVER executes synchronous git :wait()
+local md_file2 = tmp_repo .. "/spec_cold.md"
+vim.fn.writefile({ "# Cold Spec", "", "Original line" }, md_file2)
+vim.system({ "git", "-C", tmp_repo, "add", "spec_cold.md" }):wait()
+vim.system({ "git", "-C", tmp_repo, "commit", "-q", "-m", "add cold spec" }):wait()
+vim.cmd("edit " .. vim.fn.fnameescape(md_file2))
+local cold_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(cold_buf, 2, 3, false, { "Edited line in UI" })
+
+local sync_git_waits = 0
+local orig_sys_nb = vim.system
+vim.system = function(cmd, opts_sys, cb)
+  if type(cmd) == "table" and cmd[1] == "git" and cb == nil then
+    sync_git_waits = sync_git_waits + 1
+  end
+  return orig_sys_nb(cmd, opts_sys, cb)
+end
+spec_diff.render(cold_buf, { base_ref = "HEAD", non_blocking = true })
+vim.system = orig_sys_nb
+assert_eq(sync_git_waits, 0, "cold-cache non_blocking diff render performed 0 synchronous git waits")
+vim.wait(1000, function()
+  local h = spec_diff.compute_diff(cold_buf, "HEAD", { non_blocking = true })
+  return #h == 1
+end, 20)
+local cold_hunks = spec_diff.compute_diff(cold_buf, "HEAD", { non_blocking = true })
+assert_eq(#cold_hunks, 1, "async background git fetch populated diff hunks cleanly")
+pcall(vim.api.nvim_buf_delete, cold_buf, { force = true })
+vim.api.nvim_set_current_buf(buf)
+
 -- 2. O(1) non-table InsertLeave check on a 2,000-line markdown buffer
 local big_buf = vim.api.nvim_create_buf(true, false)
 vim.bo[big_buf].filetype = "markdown"
