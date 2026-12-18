@@ -121,6 +121,7 @@ super-markdown.nvim/
 │       │   ├── eyeball.lua      # Spec Eyeballer & Readiness Scorecard HUD
 │       │   ├── invariants.lua   # Domain entity & contract invariant validator
 │       │   ├── traceability.lua # Requirement-to-code/test traceability matrix
+│       │   ├── lsp.lua          # In-process Neovim LSP for spec cross-reference hover & definition
 │       │   └── navigation.lua   # Semantic ]c / ]r / ]q / ]b / ]t / ]w / ]a / ]s / ]k jumps
 │       ├── llm/                 # AI Harness & Context Bundler
 │       │   ├── init.lua         # Context bundler & implementation/test/review prompts
@@ -140,7 +141,9 @@ super-markdown.nvim/
 │   ├── test_ai_review_loop.lua  # Checkpoints, approval drift & harness dispatch suite
 │   ├── test_spec_review_suite.lua # Cockpit, invariants & traceability suite
 │   ├── test_web_preview.lua     # Live browser preview & diff API tests
-│   └── test_mermaid_parity.lua  # Mermaid renderer parity tests
+│   ├── test_mermaid_parity.lua  # Mermaid renderer parity tests
+│   ├── test_performance.lua     # Non-blocking git/mermaid & UI responsiveness perf suite
+│   └── test_spec_lsp_and_tools.lua # Spec LSP hover/def, env vars, smart paste & cheatsheet suite
 ├── examples/
 │   └── showcase.md              # Demonstration markdown document
 ├── README.md                    # User documentation & installation guide
@@ -342,7 +345,10 @@ flowchart LR
 | Normal        | `<leader>mp` / `<leader>mm` | `:SuperMarkdown mermaid` / `mermaid_renderer` | Preview Mermaid diagram / Cycle renderer                                |
 | Normal        | `<leader>mx`                | `:SuperMarkdown checkbox_toggle`              | Toggle/cycle checkbox under cursor                                      |
 | Normal        | `<leader>mtf`               | `:SuperMarkdown table_format`                 | Auto-format current Markdown table                                      |
-| Normal        | `<leader>ml`                | `:SuperMarkdown follow_link`                  | Follow link under cursor                                                |
+| Normal        | `<leader>ml` / `<leader>mK` | `:SuperMarkdown link` / `preview_ref`         | Follow link / Peek linked file or spec cross-reference                  |
+| Normal        | `K` / `gd`                  | `:SuperMarkdown hover` (in-process LSP)       | Live Spec LSP hover card & go-to-definition (`REQ-*`, `@impl`, `#slug`) |
+| Normal        | `<leader>m?`                | `:SuperMarkdown help`                         | Open colorful context-aware shortcut cheatsheet                         |
+| Visual        | `p`                         | (smart link paste)                            | Wrap visual selection in `[selection](url)` when pasting a URL          |
 | Normal/Visual | `za` / `zc` / `zo`          | `:SuperMarkdown fold_*`                       | Toggle / collapse / expand folds (line or visual range) across views    |
 | Insert        | `<CR>`                      | (smart list enter)                            | Auto-continue list bullet / number                                      |
 | Normal/Insert | `<Tab>` / `<S-Tab>`         | `:SuperMarkdown table_next` / `table_prev`    | Jump to next / previous table cell                                      |
@@ -351,7 +357,7 @@ flowchart LR
 
 | Mode          | Keymap                        | Command                                            | Description                                                               |
 | :------------ | :---------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------ |
-| Normal        | `<leader>md`                  | `:SuperMarkdown diff`                              | Toggle Git Spec change highlights                                         |
+| Normal        | `<leader>mdd`                 | `:SuperMarkdown diff`                              | Toggle Git Spec change highlights                                         |
 | Normal        | `<leader>mdc`                 | `:SuperMarkdown diff_hud`                          | Open Agent Spec Changes & Review HUD                                      |
 | Normal        | `<leader>mds`                 | `:SuperMarkdown diff_split`                        | Toggle intelligent 4-state side-by-side diff (`w` ws-ignore, `f` fold)    |
 | Normal        | `<leader>mdi`                 | `:SuperMarkdown diff_inline`                       | Toggle inline deleted/previous ghost lines                                |
@@ -459,6 +465,18 @@ Side-by-side rendered Markdown diff distinguishing in-place wording edits (`~ ` 
 - @impl: lua/super-markdown/highlights.lua:268
 - @test: tests/test_diff_suite.lua:617
 
+**REQ-17**: Live In-Process LSP Hover & Go-to-Definition for Spec Cross-References
+Zero-dependency pure-Lua Neovim LSP server (`super-markdown`) providing `textDocument/hover` (`K` / `:SuperMarkdown hover`) and `textDocument/definition` (`gd`) for requirement IDs (`REQ-*`, `AC-*`), `@impl:`/`@test:` code links, `#heading-anchor` section previews, and declared environment variables.
+- @impl: lua/super-markdown/spec/lsp.lua:1
+- @test: tests/test_spec_lsp_and_tools.lua:74
+
+**REQ-18**: Environment Overrides, Smart Link Paste & Colorful Shortcut Cheatsheet
+Respects `SUPER_MARKDOWN_RENDERER` and `SUPER_MARKDOWN_CACHE_DIR`, supports Visual-mode `p` smart URL wrapping (`[selection](url)`), and provides a theme-adapted colorful shortcut cheatsheet (`<leader>m?` / `:SuperMarkdown help`).
+- @impl: lua/super-markdown/config.lua:427
+- @impl: lua/super-markdown/tools/link.lua:242
+- @impl: lua/super-markdown/help.lua:1
+- @test: tests/test_spec_lsp_and_tools.lua:30
+
 ### 6.2 Review Audit Directives
 
 - [x] Integrate full pure-Lua Termaid parser
@@ -469,13 +487,13 @@ Side-by-side rendered Markdown diff distinguishing in-place wording edits (`~ ` 
 - [x] Enforce strict window bounds & orphan prevention on Sticky Stacked Headers (`REQ-13`)
 - [x] Mirror diff review into Live Preview Pane & Live Browser Preview (`REQ-15`)
 - [x] Implement intelligent 4-state Side-by-Side Diff with sub-hunk alignment, reflow/move detection & wrapped-row balancing (`REQ-16`)
-- [ ] Implement live LSP hover for spec cross-references
+- [x] Implement live LSP hover for spec cross-references (`REQ-17`)
+- [x] Ensure background git diff subcommands never block the UI thread during editing (`tests/test_performance.lua`)
 - [?] Should `harness.transport = "auto"` prefer `tmux` over a Neovim split terminal when both are open?
-- [!] Ensure background git diff subcommands never block the UI thread during editing
 
 ### 6.3 Environment & System Invariants
 
-| Variable                   | Description                                                      | Default    |
-| :------------------------- | :--------------------------------------------------------------- | :--------- |
-| `SUPER_MARKDOWN_RENDERER`  | Override active diagram renderer (`auto`, `termaid`, `internal`) | `auto`     |
-| `SUPER_MARKDOWN_CACHE_DIR` | Filesystem cache root for compiled diagrams                      | `~/.cache` |
+| Variable                   | Description                                                              | Default    |
+| :------------------------- | :----------------------------------------------------------------------- | :--------- |
+| `SUPER_MARKDOWN_RENDERER`  | Override active diagram renderer (`auto`, `termaid`, `internal`, `mmdc`) | `auto`     |
+| `SUPER_MARKDOWN_CACHE_DIR` | Filesystem cache root for compiled diagrams                              | `~/.cache` |

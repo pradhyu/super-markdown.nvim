@@ -296,11 +296,11 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 
 | Mode | Keymap | Command | Description |
 | :--- | :--- | :--- | :--- |
-| Normal | `<leader>mr` | `:SuperMarkdown toggle` | Toggle in-buffer live rendering |
+| Normal | `<leader>mT` | `:SuperMarkdown toggle` | Toggle in-buffer live rendering |
 | Normal | `<leader>mA` | `:SuperMarkdown auto_render` | Toggle edit auto-render (live vs save/manual) |
 | Normal | `<leader>mY` | `:SuperMarkdown scroll_sync` | Cycle preview scroll sync (`both` / `source` / `preview` / `off`) |
 | Normal | `<leader>mf` | `:SuperMarkdown focus` | Toggle Focus Mode (spotlight active block/section) |
-| Normal | `<leader>msm`| `:SuperMarkdown skim` | Toggle Executive Skim / X-Ray Mode (prose dimmer) |
+| Normal | `<leader>mX`| `:SuperMarkdown skim` | Toggle Executive Skim / X-Ray Mode (prose dimmer) |
 | Normal | `<leader>mE` | `:SuperMarkdown eyeball` | Open Interactive Spec Eyeballer & Scorecard HUD |
 | Normal | `<leader>mv` | `:SuperMarkdown preview` | Toggle preview pane (respects `preview_pane.mode`: `builtin`, `browser`, or `external`) |
 | Normal | — | `:SuperMarkdown preview_builtin` | Open built-in native Neovim split preview |
@@ -323,25 +323,28 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 | Normal | — | `:SuperMarkdown mermaid_theme [toggle\|dark\|light\|auto\|...]` | Set or toggle `mmdc` PNG theme |
 | Normal | — | `:SuperMarkdown mermaid_export` / `mermaid_buffer` | Export Mermaid PNGs to `.mmdc/` or open diagram PNG in buffer |
 | Normal | `<leader>mcj` / `mcs` / `mct` | `:SuperMarkdown cmd_join` / `cmd_split` / `cmd_toggle` | Join, split, or toggle multi-line Bash (`\`) / PowerShell (`` ` ``) commands |
-| Normal | — | `:SuperMarkdown help` | Open interactive shortcut reference popup |
+| Normal | `<leader>m?` | `:SuperMarkdown help` | Open colorful interactive shortcut cheatsheet |
 | Normal | `<leader>mx` | `:SuperMarkdown checkbox` | Toggle / cycle checkbox state |
 | Normal | `<leader>mtf`| `:SuperMarkdown table_format`| Auto-format & align Markdown table |
 | Normal | `<leader>ml` | `:SuperMarkdown link` | Follow Markdown link, `#anchor`, or `@impl`/`@test` file |
-| Normal | `<leader>mK` | `:SuperMarkdown preview_ref` | Peek at linked file / line range in floating window |
+| Normal | `<leader>mK` | `:SuperMarkdown preview_ref` | Peek at linked file / line range or spec cross-reference |
+| Normal | `K` / `gd` | `:SuperMarkdown hover` | Live in-process LSP hover & go-to-definition for `REQ-*`, `@impl`/`@test`, `#anchor`, and env vars |
+| Visual | `p` | *(smart link paste)* | Paste a URL over selected text to create `[selection](url)` |
 | Normal | `<leader>mzM`| `:SuperMarkdown fold_all` | Fold all markdown sections (`zM`) |
 | Normal | `<leader>mzR`| `:SuperMarkdown unfold_all` | Unfold all markdown sections (`zR`) |
 | Normal | `<leader>mza`| `:SuperMarkdown fold_toggle` | Toggle fold under cursor (`za`) |
-| Normal | `<leader>mss`| `:SuperMarkdown spec_dashboard`| Open Spec Health & Traceability Dashboard |
-| Normal | `<leader>msp`| `:SuperMarkdown spec_pick` | Open Semantic Spec Picker (questions, reqs, diagrams, etc.) |
-| Normal | `<leader>msl`| `:SuperMarkdown spec_lint` | Run Spec Linter for ambiguity & missing links |
-| Normal | `<leader>msn`| `:SuperMarkdown spec_new` | Insert Spec Template (`architecture`, `feature`, `api`, `test_plan`) |
-| Normal | `<leader>msd`| `:SuperMarkdown spec_status` | Cycle Spec Document Status (`DRAFT` ➔ `REVIEW` ➔ `APPROVED`...) |
+| Normal | `<leader>mSs`| `:SuperMarkdown spec_dashboard`| Open Spec Health & Traceability Dashboard |
+| Normal | `<leader>mSp`| `:SuperMarkdown spec_pick` | Open Semantic Spec Picker (questions, reqs, diagrams, etc.) |
+| Normal | `<leader>mSl`| `:SuperMarkdown spec_lint` | Run Spec Linter for ambiguity & missing links |
+| Normal | `<leader>mSn`| `:SuperMarkdown spec_new` | Insert Spec Template (`architecture`, `feature`, `api`, `test_plan`) |
+| Normal | `<leader>mSd`| `:SuperMarkdown spec_status` | Cycle Spec Document Status (`DRAFT` ➔ `REVIEW` ➔ `APPROVED`...) |
 | Normal | `<leader>my` | `:SuperMarkdown llm_context` | Copy Section + Linked Files LLM Context Bundle |
 | Normal | `<leader>mgc`| `:SuperMarkdown llm_code` | Open LLM Implementation Code Prompt Studio |
 | Normal | `<leader>mgt`| `:SuperMarkdown llm_tests` | Open LLM Application Test Suite Prompt Studio |
 | Normal | `<leader>mgr`| `:SuperMarkdown llm_review` | Open LLM Spec Review & Co-Author Prompt Studio |
-| Normal | `<leader>mrun`| `:SuperMarkdown run_block` | Execute code block under cursor inline |
-| Normal | `<leader>md` | `:SuperMarkdown diff` | Toggle Git Spec change highlights (`+`, `~`, `▾`) |
+| Normal | `<leader>mR` | `:SuperMarkdown run_block` | Execute code block under cursor inline |
+| Normal | `<leader>mdd` | `:SuperMarkdown diff` | Toggle Git Spec change highlights (`+`, `~`, `▾`) |
+| Normal | `<leader>mds` | `:SuperMarkdown diff_split` | Open intelligent 4-state side-by-side diff split |
 | Normal | `<leader>mdc`| `:SuperMarkdown diff_hud` | Open Agent Spec Changes Eyeballer HUD |
 | Normal | `]c` / `[c` | `:SuperMarkdown next/prev_change` | Jump to next / previous agent change hunk |
 | Normal | `]w` / `[w` | `:SuperMarkdown next/prev_risk` | Jump to next / previous critical risk / hazard |
@@ -500,7 +503,7 @@ require("super-markdown").setup({
   },
 
   keymaps = {
-    toggle_render = "<leader>mr",
+    toggle_render = "<leader>mT",
     toggle_auto_render = "<leader>mA",
     toggle_scroll_sync = "<leader>mY",
     preview_pane = "<leader>mv",
@@ -515,6 +518,8 @@ require("super-markdown").setup({
     toggle_checkbox = "<leader>mx",
     format_table = "<leader>mtf",
     follow_link = "<leader>ml",
+    preview_ref = "<leader>mK",
+    help = "<leader>m?",
     fold_all = "<leader>mzM",
     unfold_all = "<leader>mzR",
     fold_toggle = "<leader>mza",
