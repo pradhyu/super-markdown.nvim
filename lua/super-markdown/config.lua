@@ -264,6 +264,7 @@ M.defaults = {
   spec = {
     enabled = true,
     auto_lint = false,     -- automatically publish spec lint diagnostics on BufWritePost
+    lsp_hover = true,      -- attach lightweight in-process LSP for spec cross-reference hover & go-to-definition
   },
 
   -- Git Diff Visualization (human-friendly AI change review)
@@ -411,6 +412,7 @@ M.defaults = {
     review_reject_all = "<leader>mrR",
     review_export = "<leader>mre",
     breadcrumb = "<leader>mb",
+    help = "<leader>m?",
     cmd_join = "<leader>mcj",
     cmd_split = "<leader>mcs",
     cmd_toggle = "<leader>mct",
@@ -421,10 +423,38 @@ M.defaults = {
   },
 }
 
-M.options = vim.deepcopy(M.defaults)
+local VALID_ENV_RENDERERS = {
+  auto = true,
+  termaid = true,
+  internal = true,
+  mmdc = true,
+}
+
+local function apply_env_overrides(opts)
+  local env_renderer = vim.env.SUPER_MARKDOWN_RENDERER
+  if type(env_renderer) == "string" and env_renderer ~= "" then
+    local normalized = vim.trim(env_renderer):lower()
+    if VALID_ENV_RENDERERS[normalized] then
+      opts.mermaid = opts.mermaid or {}
+      opts.mermaid.renderer = normalized
+    end
+  end
+
+  local env_cache = vim.env.SUPER_MARKDOWN_CACHE_DIR
+  if type(env_cache) == "string" and env_cache ~= "" then
+    local root = vim.fn.expand(vim.trim(env_cache)):gsub("/+$", "")
+    if root ~= "" then
+      opts.mermaid = opts.mermaid or {}
+      opts.mermaid.cache_dir = root .. "/super_markdown/mermaid"
+    end
+  end
+  return opts
+end
+
+M.options = apply_env_overrides(vim.deepcopy(M.defaults))
 
 function M.setup(user_opts)
-  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), user_opts or {})
+  M.options = apply_env_overrides(vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), user_opts or {}))
 end
 
 return M

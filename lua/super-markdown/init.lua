@@ -24,6 +24,7 @@ local skim = require("super-markdown.skim")
 local eyeball = require("super-markdown.spec.eyeball")
 local statusline = require("super-markdown.statusline")
 local sticky = require("super-markdown.sticky")
+local spec_lsp = require("super-markdown.spec.lsp")
 
 local M = {}
 local last_user_opts = {}
@@ -96,6 +97,11 @@ function M.setup(user_opts)
       -- Attach sticky stacked headers
       sticky.attach(bufnr)
 
+      -- Attach lightweight in-process LSP for spec cross-reference hover & definition
+      if config.options.spec and config.options.spec.lsp_hover ~= false then
+        spec_lsp.attach(bufnr)
+      end
+
       -- Render mermaid block status indicators when full buffer render is disabled
       if config.options.mermaid.enabled and not config.options.render.enabled then
         mermaid.render_status(bufnr)
@@ -161,6 +167,9 @@ function M.setup(user_opts)
       end
       if spec_diff.cleanup_buffer then
         pcall(spec_diff.cleanup_buffer, b)
+      end
+      if spec_lsp.detach then
+        pcall(spec_lsp.detach, b)
       end
       local toc_mod = package.loaded["super-markdown.toc"]
       if toc_mod and toc_mod.invalidate_cache then
@@ -334,6 +343,7 @@ function M.setup_buffer_keymaps(bufnr)
   bmap("n", km.spec_invariants, M.spec_invariants, "Check Domain Entity & Contract Invariants")
   bmap("n", km.traceability, M.traceability, "Requirement-to-Code Traceability Matrix")
   bmap("n", km.breadcrumb, M.breadcrumb, "Show Active Breadcrumb & Stats HUD")
+  bmap("n", km.help, function() require("super-markdown.help").toggle("editor") end, "Open Colorful Shortcut Cheatsheet")
   bmap({ "n", "v" }, km.cmd_join, function() M.cmd_join() end, "Combine command lines into one line")
   bmap({ "n", "v" }, km.cmd_split, function() M.cmd_split() end, "Split command into multiline (auto \\ or `)")
   bmap({ "n", "v" }, km.cmd_toggle, function() M.cmd_toggle() end, "Toggle single-line / multiline command")
@@ -354,6 +364,12 @@ function M.setup_buffer_keymaps(bufnr)
         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "n", false)
       end
     end, { buffer = bufnr, silent = true, desc = "SuperMarkdown: Toggle Header Fold or Follow Link" })
+  end
+
+  if config.options.tools and config.options.tools.auto_link_paste ~= false then
+    vim.keymap.set("x", "p", function()
+      link_tool.smart_paste(vim.v.register)
+    end, { buffer = bufnr, silent = true, desc = "SuperMarkdown: Smart Link Paste (URL over selection)" })
   end
 
   if config.options.tools.smart_lists then
@@ -406,6 +422,7 @@ function M.reload()
         require("super-markdown.render").attach(buf)
         require("super-markdown.folds").attach(buf)
         require("super-markdown.focus").attach(buf)
+        require("super-markdown.spec.lsp").attach(buf)
         reloaded.setup_buffer_keymaps(buf)
       elseif ft == "supermarkdown_toc" then
         vim.keymap.set("n", "q", function()
@@ -468,7 +485,15 @@ M.get_mermaid_renderer = mermaid.get_active_renderer
 M.checkbox_toggle = checkbox.toggle
 M.table_format = table_tool.format
 M.follow_link = link_tool.follow
-M.preview_ref = link_tool.preview
+M.spec_hover = spec_lsp.hover
+M.preview_ref = function()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local ref = link_tool.get_reference_at(bufnr)
+  if ref and ref.kind == "file" then
+    return link_tool.preview()
+  end
+  return spec_lsp.hover(bufnr)
+end
 M.fold_all = folds.collapse_all
 M.fold_toc = folds.collapse_all
 M.unfold_all = folds.expand_all

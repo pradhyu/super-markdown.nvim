@@ -5,6 +5,49 @@ local M = {}
 local help_win = nil
 local help_buf = nil
 local NS_ID = vim.api.nvim_create_namespace("super_markdown_help")
+local AUG = vim.api.nvim_create_augroup("SuperMarkdownHelpColors", { clear = true })
+
+local function hl_fg(name, fallback)
+  local ok, h = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
+  return (ok and h and h.fg) or fallback
+end
+
+function M.setup_highlights()
+  local normal_fg = hl_fg("NormalFloat", hl_fg("Normal", nil))
+  local defs = {
+    SuperMarkdownHelpTitle = { fg = hl_fg("Title", 0x8cb6ff), bold = true },
+    SuperMarkdownHelpRule = { fg = hl_fg("FloatBorder", hl_fg("Comment", 0x6e6f70)) },
+    SuperMarkdownHelpSecSidebar = { fg = hl_fg("DiagnosticInfo", 0x78a9ff), bold = true },
+    SuperMarkdownHelpSecViewer = { fg = hl_fg("DiagnosticOk", 0x25be6a), bold = true },
+    SuperMarkdownHelpSecEditor = { fg = hl_fg("DiagnosticWarn", 0xe0af68), bold = true },
+    SuperMarkdownHelpSecMermaid = { fg = hl_fg("DiagnosticError", 0xee5396), bold = true },
+    SuperMarkdownHelpSecDiff = { fg = hl_fg("DiffAdd", hl_fg("String", 0x42be65)), bold = true },
+    SuperMarkdownHelpSecSpec = { fg = hl_fg("Special", 0xbe95ff), bold = true },
+    SuperMarkdownHelpKey = { fg = hl_fg("Identifier", 0x33b1ff), bold = true },
+    SuperMarkdownHelpSpecialKey = { fg = hl_fg("Constant", 0x5ae0df), bold = true },
+    SuperMarkdownHelpCmd = { fg = hl_fg("Keyword", 0xbe95ff), bold = true },
+    SuperMarkdownHelpSep = { fg = hl_fg("Comment", 0x6e6f70) },
+    SuperMarkdownHelpDesc = { fg = normal_fg },
+    SuperMarkdownHelpNote = { fg = hl_fg("Comment", 0x8890a0), italic = true },
+  }
+  for group, spec in pairs(defs) do
+    pcall(vim.api.nvim_set_hl, 0, group, spec)
+  end
+end
+
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = AUG,
+  callback = M.setup_highlights,
+})
+
+local SEC_HL = {
+  sidebar = "SuperMarkdownHelpSecSidebar",
+  viewer = "SuperMarkdownHelpSecViewer",
+  editor = "SuperMarkdownHelpSecEditor",
+  mermaid = "SuperMarkdownHelpSecMermaid",
+  diff = "SuperMarkdownHelpSecDiff",
+  spec = "SuperMarkdownHelpSecSpec",
+}
 
 function M.is_open()
   return help_win ~= nil and vim.api.nvim_win_is_valid(help_win)
@@ -42,9 +85,41 @@ local function build_sections(context)
   local k_auto = km.auto_refresh or "<leader>ma"
   local k_sticky = km.toggle_sticky or "<leader>mH"
   local k_focus = km.toggle_focus or "<leader>mf"
+  local k_skim = km.toggle_skim or "<leader>mX"
   local k_zen = km.toggle_zen or "<leader>mzz"
   local k_checkbox = km.toggle_checkbox or "<leader>mx"
+  local k_table_fmt = km.format_table or "<leader>mtf"
+  local k_link = km.follow_link or "<leader>ml"
+  local k_peek = km.preview_ref or "<leader>mK"
   local k_diff = km.diff_toggle or "<leader>mdd"
+  local k_diff_hud = km.diff_dashboard or "<leader>mdc"
+  local k_diff_split = km.diff_split or "<leader>mds"
+  local k_diff_inline = km.diff_inline or "<leader>mdi"
+  local k_diff_cp = km.diff_checkpoint or "<leader>mdk"
+  local k_diff_base = km.diff_base_toggle or "<leader>mdb"
+  local k_diff_pick = km.diff_base_picker or "<leader>mdB"
+  local k_diff_only = km.diff_changed_only or "<leader>mD"
+  local k_diff_focus = km.diff_focus_changes or "<leader>mdF"
+  local k_hunk_acc = km.hunk_accept or "<leader>mda"
+  local k_hunk_uns = km.hunk_unstage or "<leader>mdu"
+  local k_hunk_rev = km.hunk_revert or "<leader>mdx"
+  local k_sec_acc = km.section_accept or "<leader>mdA"
+  local k_sec_rev = km.section_revert or "<leader>mdX"
+  local k_stale = km.stale_approval_diff or "<leader>mdS"
+  local k_ask_ai = km.harness_ask or "<leader>mgi"
+  local k_send_dir = km.harness_send_directives or "<leader>mgd"
+  local k_eyeball = km.eyeball or "<leader>mE"
+  local k_cockpit = km.review_session or "<leader>mrs"
+  local k_rev_app = km.review_approve or "<leader>mra"
+  local k_rev_rej = km.review_reject or "<leader>mrr"
+  local k_rev_q = km.review_question or "<leader>mrq"
+  local k_rev_c = km.review_comment or "<leader>mrc"
+  local k_rev_exp = km.review_export or "<leader>mre"
+  local k_spec_dash = km.spec_dashboard or "<leader>mSs"
+  local k_spec_lint = km.spec_lint or "<leader>mSl"
+  local k_spec_inv = km.spec_invariants or "<leader>mSi"
+  local k_spec_tr = km.traceability or "<leader>mSt"
+  local k_cmd_t = km.cmd_toggle or "<leader>mct"
 
   local sidebar_sec = {
     id = "sidebar",
@@ -110,15 +185,48 @@ local function build_sections(context)
       { k_scroll_sync, "Toggle/Cycle Scroll Sync (Both/Src/Prv/Off)" },
       { k_mmd_toggle, "Cycle Mermaid Renderer (Termaid / Internal / MMDC PNG)" },
       { k_mmd_preview, "Open Floating Mermaid Preview" },
-      { k_web, "Open Live Browser Preview Inside Neovim (Carbonyl)" },
-      { k_web_side, "Open Side-by-Side Browser Preview Inside Neovim" },
+      { k_web, "Open Live Browser Preview (External Browser / Carbonyl)" },
+      { k_web_side, "Open Side-by-Side Live Browser Preview" },
       { k_web_only, "Open Browser-Only Preview Inside Neovim (Full Window)" },
-      { k_web_close, "Kill/Close In-Neovim Browser Preview (or q / <C-q> inside browser)" },
-      { k_focus .. " / " .. k_zen, "Toggle Focus Mode / Zen Mode" },
-      { k_sticky, "Toggle Sticky Stacked Headers" },
-      { k_checkbox, "Toggle Task Checkbox" },
-      { k_diff, "Toggle Git Diff Highlights" },
-      { ":SuperMarkdown help", "Open this shortcut reference anywhere" },
+      { k_web_close, "Kill/Close Browser Preview & Stop Server" },
+      { k_focus .. " / " .. k_skim .. " / " .. k_zen, "Toggle Focus Mode / Executive Skim / Zen Zoom" },
+      { k_sticky, "Toggle Sticky Stacked Headers (stack / last)" },
+      { k_checkbox .. " / " .. k_table_fmt, "Toggle Task Checkbox / Format Markdown Table" },
+      { k_link .. " / " .. k_peek .. " / K", "Follow Link / Peek Ref / Live Spec LSP Hover" },
+      { k_cmd_t, "Toggle Single-Line ↔ Multiline Bash/PowerShell Command" },
+      { (km.help or "<leader>m?") .. " / :SuperMarkdown help", "Open this colorful shortcut cheatsheet anywhere" },
+    },
+  }
+
+  local diff_sec = {
+    id = "diff",
+    title = "󰜥 Diff Triage & AI Harness Review Loop",
+    items = {
+      { k_diff .. " / " .. k_diff_hud, "Toggle Git Diff Highlights / Open Diff Review HUD" },
+      { k_diff_split, "Intelligent 4-State Side-by-Side Diff (w ws, f fold)" },
+      { k_diff_inline, "Toggle Inline Previous/Deleted Ghost Lines" },
+      { k_diff_base .. " / " .. k_diff_pick, "Cycle Base (Index➔HEAD➔CP) / Pick Branch or Commit" },
+      { k_diff_only .. " / " .. k_diff_focus, "Changed-Only View / Focus ONLY Changes vs Branch" },
+      { k_hunk_acc .. " / " .. k_hunk_uns .. " / " .. k_hunk_rev, "Accept(Stage) / Unstage / Revert Hunk at Cursor" },
+      { k_sec_acc .. " / " .. k_sec_rev, "Accept(Stage) / Revert All Hunks in Section" },
+      { k_diff_cp .. " / " .. k_stale, "Set Review Checkpoint / Inspect Stale Approval Diff" },
+      { k_ask_ai .. " / " .. k_send_dir, "Dispatch Targeted Edit / Pending Directives to AI" },
+      { "]c / [c", "Jump to Next / Previous Changed Hunk" },
+    },
+  }
+
+  local spec_sec = {
+    id = "spec",
+    title = "󰍔 Spec Review, Eyeballer & Traceability",
+    items = {
+      { k_eyeball .. " / " .. k_cockpit, "Open Spec Eyeballer HUD / Interactive Review Cockpit" },
+      { k_rev_app .. " / " .. k_rev_rej, "Approve Section / Request AI Revision" },
+      { k_rev_q .. " / " .. k_rev_c, "Add Agent Question / Human Review Comment" },
+      { k_rev_exp, "Export Compiled Review Feedback Prompt" },
+      { k_spec_dash .. " / " .. k_spec_lint, "Spec Health Dashboard / Ambiguity & Clarity Linter" },
+      { k_spec_inv .. " / " .. k_spec_tr, "Domain Invariants Validator / Traceability Matrix" },
+      { "]r / ]q / ]b / ]t", "Next Requirement / Question / Blocker / Pending Task" },
+      { "]w / ]a / ]s / ]k", "Next Risk / AI Fluff / BDD Scenario / Review Note" },
     },
   }
 
@@ -145,13 +253,15 @@ local function build_sections(context)
   }
 
   if context == "mermaid" then
-    return { mermaid_sec, viewer_sec, sidebar_sec, editor_sec }
+    return { mermaid_sec, viewer_sec, sidebar_sec, editor_sec, diff_sec, spec_sec }
   elseif context == "viewer" or context == "preview" then
-    return { viewer_sec, mermaid_sec, sidebar_sec, editor_sec }
+    return { viewer_sec, diff_sec, mermaid_sec, sidebar_sec, editor_sec, spec_sec }
+  elseif context == "diff" then
+    return { diff_sec, spec_sec, editor_sec, viewer_sec, sidebar_sec, mermaid_sec }
   elseif context == "editor" then
-    return { editor_sec, viewer_sec, mermaid_sec, sidebar_sec }
+    return { editor_sec, diff_sec, spec_sec, viewer_sec, mermaid_sec, sidebar_sec }
   else
-    return { sidebar_sec, viewer_sec, mermaid_sec, editor_sec }
+    return { sidebar_sec, viewer_sec, diff_sec, spec_sec, mermaid_sec, editor_sec }
   end
 end
 
@@ -161,37 +271,73 @@ function M.open(context)
   if M.is_open() then
     M.close()
   end
+  M.setup_highlights()
 
   local sections = build_sections(context)
   local lines = {}
   local hl_entries = {}
-  local key_col_w = 22
+  local key_col_w = 24
+  local bullet = "•"
 
   table.insert(lines, "")
   for s_idx, sec in ipairs(sections) do
     if s_idx > 1 then
       table.insert(lines, "")
     end
-    local title_line = "  " .. sec.title
+    local sec_hl = SEC_HL[sec.id] or "SuperMarkdownHelpTitle"
+    local title_line = "  ▸ " .. sec.title
     table.insert(lines, title_line)
-    table.insert(hl_entries, { lnum = #lines - 1, col = 0, end_col = #title_line, hl = "SuperMarkdownReviewTitle" })
+    table.insert(hl_entries, { lnum = #lines - 1, col = 2, end_col = #title_line, hl = sec_hl })
 
-    local div = "  " .. string.rep("─", 66)
+    local div = "  " .. string.rep("─", 70)
     table.insert(lines, div)
-    table.insert(hl_entries, { lnum = #lines - 1, col = 0, end_col = #div, hl = "SuperMarkdownDivider" })
+    table.insert(hl_entries, { lnum = #lines - 1, col = 2, end_col = #div, hl = "SuperMarkdownHelpRule" })
 
     for _, item in ipairs(sec.items) do
       local key_str = item[1]
       local desc_str = item[2]
       local pad_n = math.max(2, key_col_w - vim.fn.strdisplaywidth(key_str))
-      local row_str = "    " .. key_str .. string.rep(" ", pad_n) .. desc_str
+      local prefix = "    " .. bullet .. " "
+      local row_str = prefix .. key_str .. string.rep(" ", pad_n) .. desc_str
+      local lnum = #lines
       table.insert(lines, row_str)
-      table.insert(hl_entries, {
-        lnum = #lines - 1,
-        col = 4,
-        end_col = 4 + #key_str,
-        hl = "SuperMarkdownReviewKeyNav",
-      })
+
+      table.insert(hl_entries, { lnum = lnum, col = 4, end_col = 4 + #bullet, hl = sec_hl })
+      local ks = #prefix
+      local ke = ks + #key_str
+      if key_str:sub(1, 1) == ":" then
+        table.insert(hl_entries, { lnum = lnum, col = ks, end_col = ke, hl = "SuperMarkdownHelpCmd" })
+      else
+        table.insert(hl_entries, { lnum = lnum, col = ks, end_col = ke, hl = "SuperMarkdownHelpKey" })
+        local p = 1
+        while true do
+          local s, e = key_str:find("<[^>]+>", p)
+          if not s then break end
+          table.insert(hl_entries, { lnum = lnum, col = ks + s - 1, end_col = ks + e, hl = "SuperMarkdownHelpSpecialKey" })
+          p = e + 1
+        end
+        p = 1
+        while true do
+          local s, e = key_str:find(" / ", p, true)
+          if not s then break end
+          table.insert(hl_entries, { lnum = lnum, col = ks + s - 1, end_col = ks + e, hl = "SuperMarkdownHelpSep" })
+          p = e + 1
+        end
+        local cs, ce = key_str:find(":SuperMarkdown[%w_%- ]*", 1)
+        if cs then
+          table.insert(hl_entries, { lnum = lnum, col = ks + cs - 1, end_col = ks + ce, hl = "SuperMarkdownHelpCmd" })
+        end
+      end
+
+      local ds = ke + pad_n
+      table.insert(hl_entries, { lnum = lnum, col = ds, end_col = #row_str, hl = "SuperMarkdownHelpDesc" })
+      local np = 1
+      while true do
+        local s, e = desc_str:find("%b()", np)
+        if not s then break end
+        table.insert(hl_entries, { lnum = lnum, col = ds + s - 1, end_col = ds + e, hl = "SuperMarkdownHelpNote" })
+        np = e + 1
+      end
     end
   end
   table.insert(lines, "")
@@ -216,7 +362,7 @@ function M.open(context)
   local ui = vim.api.nvim_list_uis()[1]
   local max_w = (ui and ui.width) or vim.o.columns or 100
   local max_h = (ui and ui.height) or vim.o.lines or 40
-  local width = math.min(74, math.max(50, max_w - 8))
+  local width = math.min(82, math.max(58, max_w - 8))
   local height = math.min(#lines, math.max(12, max_h - 6))
   local row = math.max(1, math.floor((max_h - height) / 2) - 1)
   local col = math.max(1, math.floor((max_w - width) / 2))
@@ -229,9 +375,9 @@ function M.open(context)
     col = col,
     style = "minimal",
     border = "rounded",
-    title = " 󰋽 SuperMarkdown Shortcuts ",
+    title = " 󰋽 SuperMarkdown Shortcuts & Cheatsheet ",
     title_pos = "center",
-    footer = " [q / <Esc> / ?] Close  |  [j / k] Scroll ",
+    footer = " [q / <Esc> / ?] Close  │  [j / k] Scroll ",
     footer_pos = "center",
   })
 
