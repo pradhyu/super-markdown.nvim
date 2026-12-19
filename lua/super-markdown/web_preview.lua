@@ -810,6 +810,99 @@ function M.set_layout(mode, opts)
   return next_layout
 end
 
+local THEME_ORDER = {
+  "dark",
+  "light",
+  "sepia",
+  "solarized-light",
+  "nord",
+  "gruvbox",
+  "catppuccin",
+  "high-contrast",
+}
+
+local THEME_ALIASES = {
+  auto = "auto",
+  dark = "dark",
+  ["tokyo-night"] = "dark",
+  tokyonight = "dark",
+  light = "light",
+  github = "light",
+  ["github-light"] = "light",
+  sepia = "sepia",
+  paper = "sepia",
+  warm = "sepia",
+  ["solarized-light"] = "solarized-light",
+  solarized = "solarized-light",
+  nord = "nord",
+  gruvbox = "gruvbox",
+  ["gruvbox-dark"] = "gruvbox",
+  catppuccin = "catppuccin",
+  mocha = "catppuccin",
+  ["high-contrast"] = "high-contrast",
+  high_contrast = "high-contrast",
+  hc = "high-contrast",
+}
+
+local function normalize_theme(name)
+  if type(name) ~= "string" then
+    return nil
+  end
+  return THEME_ALIASES[vim.trim(name):lower()]
+end
+
+--- Get the active web preview reading theme (resolves "auto" via vim.o.background)
+--- @return string
+function M.get_theme()
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  local raw = normalize_theme(web_cfg.theme)
+  if raw and raw ~= "auto" then
+    return raw
+  end
+  return vim.o.background == "light" and "light" or "dark"
+end
+
+--- Set or cycle web_preview.theme
+--- @param name? string ("auto" | "dark" | "light" | "sepia" | "solarized-light" | "nord" | "gruvbox" | "catppuccin" | "high-contrast" | "cycle")
+--- @param opts? table { silent?: boolean }
+--- @return string active_theme
+function M.set_theme(name, opts)
+  opts = opts or {}
+  config.options.web_preview = config.options.web_preview or {}
+  local cur = M.get_theme()
+  local next_theme
+  if not name or name == "" or name == "cycle" or name == "toggle" then
+    local idx = 1
+    for i, t in ipairs(THEME_ORDER) do
+      if t == cur then
+        idx = i
+        break
+      end
+    end
+    next_theme = THEME_ORDER[(idx % #THEME_ORDER) + 1]
+  else
+    next_theme = normalize_theme(name)
+    if not next_theme then
+      if not opts.silent then
+        vim.notify(
+          "SuperMarkdown: Invalid web preview theme '" .. tostring(name) .. "' (use: auto, dark, light, sepia, solarized-light, nord, gruvbox, catppuccin, high-contrast)",
+          vim.log.levels.WARN
+        )
+      end
+      return cur
+    end
+  end
+  config.options.web_preview.theme = next_theme
+  cached_state_key = nil
+  cached_state_json = nil
+  local resolved = M.get_theme()
+  if not opts.silent then
+    local label = next_theme == "auto" and ("auto (" .. resolved .. ")") or resolved
+    vim.notify("SuperMarkdown: Web Preview Theme ➔ " .. label, vim.log.levels.INFO)
+  end
+  return resolved
+end
+
 local function get_state_payload()
   local bufnr = active_buf
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
@@ -817,7 +910,7 @@ local function get_state_payload()
   end
 
   local tick = (bufnr and vim.api.nvim_buf_is_valid(bufnr)) and vim.api.nvim_buf_get_changedtick(bufnr) or 0
-  local theme = vim.o.background == "light" and "light" or "dark"
+  local theme = M.get_theme()
   local layout = M.get_layout()
   local ok_diff, spec_diff = pcall(require, "super-markdown.spec.diff")
   local diff_base = (ok_diff and bufnr and vim.api.nvim_buf_is_valid(bufnr) and spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or "HEAD"
@@ -909,7 +1002,10 @@ end
 --- Build the standalone HTML page with Mermaid.js + Marked + Color Syntax Highlighting + Spec Callouts + Branch Diff Focus
 function M._build_html()
   local default_layout = M.get_layout()
-  local body_class = default_layout == "full" and "layout-full wide" or ("layout-" .. default_layout)
+  local default_theme = M.get_theme()
+  local is_light_theme = (default_theme == "light" or default_theme == "sepia" or default_theme == "solarized-light")
+  local body_class = (default_layout == "full" and "layout-full wide" or ("layout-" .. default_layout))
+    .. (is_light_theme and " light" or "")
   local tpl = [[<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -949,7 +1045,8 @@ function M._build_html()
       --syn-var: #c0caf5;
       --syn-tag: #f7768e;
     }
-    body.light {
+    body.light,
+    body[data-theme="light"] {
       --bg: #ffffff;
       --surface: #f3f4f6;
       --code-bg: #f6f8fa;
@@ -977,6 +1074,174 @@ function M._build_html()
       --syn-op: #0550ae;
       --syn-var: #24292f;
       --syn-tag: #116329;
+    }
+    body[data-theme="sepia"] {
+      --bg: #f6efe2;
+      --surface: #ece2cf;
+      --code-bg: #efe6d5;
+      --border: #d5c5ab;
+      --fg: #3b2f26;
+      --muted: #7a6855;
+      --accent: #9a4d1a;
+      --green: #3f7d20;
+      --amber: #b45309;
+      --red: #b91c1c;
+      --purple: #7c3aed;
+      --cyan: #0e7490;
+      --orange: #c2410c;
+      --add-bg: rgba(63, 125, 32, 0.12);
+      --mod-bg: rgba(180, 83, 9, 0.13);
+      --del-bg: rgba(185, 28, 28, 0.11);
+      --syn-kw: #9a3412;
+      --syn-str: #166534;
+      --syn-num: #92400e;
+      --syn-fn: #6b21a8;
+      --syn-type: #0e7490;
+      --syn-comment: #8c7a66;
+      --syn-attr: #3f6212;
+      --syn-op: #9a4d1a;
+      --syn-var: #3b2f26;
+      --syn-tag: #9a3412;
+    }
+    body[data-theme="solarized-light"] {
+      --bg: #fdf6e3;
+      --surface: #eee8d5;
+      --code-bg: #f5efdc;
+      --border: #d3cbb7;
+      --fg: #586e75;
+      --muted: #839496;
+      --accent: #268bd2;
+      --green: #859900;
+      --amber: #b58900;
+      --red: #dc322f;
+      --purple: #6c71c4;
+      --cyan: #2aa198;
+      --orange: #cb4b16;
+      --add-bg: rgba(133, 153, 0, 0.12);
+      --mod-bg: rgba(181, 137, 0, 0.13);
+      --del-bg: rgba(220, 50, 47, 0.11);
+      --syn-kw: #859900;
+      --syn-str: #2aa198;
+      --syn-num: #d33682;
+      --syn-fn: #268bd2;
+      --syn-type: #b58900;
+      --syn-comment: #93a1a1;
+      --syn-attr: #6c71c4;
+      --syn-op: #cb4b16;
+      --syn-var: #586e75;
+      --syn-tag: #268bd2;
+    }
+    body[data-theme="nord"] {
+      --bg: #2e3440;
+      --surface: #3b4252;
+      --code-bg: #272c36;
+      --border: #4c566a;
+      --fg: #eceff4;
+      --muted: #9aa5b8;
+      --accent: #88c0d0;
+      --green: #a3be8c;
+      --amber: #ebcb8b;
+      --red: #bf616a;
+      --purple: #b48ead;
+      --cyan: #8fbcbb;
+      --orange: #d08770;
+      --add-bg: rgba(163, 190, 140, 0.15);
+      --mod-bg: rgba(235, 203, 139, 0.15);
+      --del-bg: rgba(191, 97, 106, 0.16);
+      --syn-kw: #81a1c1;
+      --syn-str: #a3be8c;
+      --syn-num: #b48ead;
+      --syn-fn: #88c0d0;
+      --syn-type: #8fbcbb;
+      --syn-comment: #6c7891;
+      --syn-attr: #ebcb8b;
+      --syn-op: #81a1c1;
+      --syn-var: #eceff4;
+      --syn-tag: #81a1c1;
+    }
+    body[data-theme="gruvbox"] {
+      --bg: #282828;
+      --surface: #32302f;
+      --code-bg: #1d2021;
+      --border: #504945;
+      --fg: #ebdbb2;
+      --muted: #a89984;
+      --accent: #fabd2f;
+      --green: #b8bb26;
+      --amber: #fe8019;
+      --red: #fb4934;
+      --purple: #d3869b;
+      --cyan: #8ec07c;
+      --orange: #fe8019;
+      --add-bg: rgba(184, 187, 38, 0.14);
+      --mod-bg: rgba(250, 189, 47, 0.14);
+      --del-bg: rgba(251, 73, 52, 0.15);
+      --syn-kw: #fb4934;
+      --syn-str: #b8bb26;
+      --syn-num: #d3869b;
+      --syn-fn: #fabd2f;
+      --syn-type: #83a598;
+      --syn-comment: #928374;
+      --syn-attr: #8ec07c;
+      --syn-op: #fe8019;
+      --syn-var: #ebdbb2;
+      --syn-tag: #fb4934;
+    }
+    body[data-theme="catppuccin"] {
+      --bg: #1e1e2e;
+      --surface: #28283c;
+      --code-bg: #181825;
+      --border: #45475a;
+      --fg: #cdd6f4;
+      --muted: #9399b2;
+      --accent: #b4befe;
+      --green: #a6e3a1;
+      --amber: #f9e2af;
+      --red: #f38ba8;
+      --purple: #cba6f7;
+      --cyan: #89dceb;
+      --orange: #fab387;
+      --add-bg: rgba(166, 227, 161, 0.14);
+      --mod-bg: rgba(249, 226, 175, 0.14);
+      --del-bg: rgba(243, 139, 168, 0.15);
+      --syn-kw: #cba6f7;
+      --syn-str: #a6e3a1;
+      --syn-num: #fab387;
+      --syn-fn: #89b4fa;
+      --syn-type: #f9e2af;
+      --syn-comment: #7f849c;
+      --syn-attr: #94e2d5;
+      --syn-op: #89dceb;
+      --syn-var: #cdd6f4;
+      --syn-tag: #f38ba8;
+    }
+    body[data-theme="high-contrast"] {
+      --bg: #000000;
+      --surface: #0d1117;
+      --code-bg: #0a0c10;
+      --border: #6e7681;
+      --fg: #ffffff;
+      --muted: #c9d1d9;
+      --accent: #79c0ff;
+      --green: #56d364;
+      --amber: #e3b341;
+      --red: #ff7b72;
+      --purple: #d2a8ff;
+      --cyan: #56d4dd;
+      --orange: #ffa657;
+      --add-bg: rgba(86, 211, 100, 0.18);
+      --mod-bg: rgba(227, 179, 65, 0.20);
+      --del-bg: rgba(255, 123, 114, 0.20);
+      --syn-kw: #ff7b72;
+      --syn-str: #a5d6ff;
+      --syn-num: #79c0ff;
+      --syn-fn: #d2a8ff;
+      --syn-type: #ffa657;
+      --syn-comment: #8b949e;
+      --syn-attr: #56d364;
+      --syn-op: #79c0ff;
+      --syn-var: #ffffff;
+      --syn-tag: #7ee787;
     }
     * { box-sizing: border-box; }
     body {
@@ -1241,11 +1506,13 @@ function M._build_html()
     .hljs-tag, .hljs-name, .tok-tag { color: var(--syn-tag); }
     .hljs-addition, .tok-add { color: var(--green); background: var(--add-bg); display: inline-block; width: 100%; }
     .hljs-deletion, .tok-del { color: var(--red); background: var(--del-bg); display: inline-block; width: 100%; }
-    #diff-base-select {
+    #diff-base-select,
+    #theme-select {
       background: var(--bg); color: var(--fg); border: 1px solid var(--border);
       border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; max-width: 170px;
     }
-    #diff-base-select:hover { border-color: var(--accent); }
+    #diff-base-select:hover,
+    #theme-select:hover { border-color: var(--accent); }
     .section-changed { border-left: 3px solid var(--amber); padding-left: 12px; }
     .section-dimmed { display: none !important; }
     #changes-focus-banner {
@@ -1420,7 +1687,7 @@ function M._build_html()
     #modal-close { font-size: 13px; padding: 4px 12px; }
   </style>
 </head>
-<body class="{{BODY_CLASS}}" data-default-layout="{{DEFAULT_LAYOUT}}">
+<body class="{{BODY_CLASS}}" data-default-layout="{{DEFAULT_LAYOUT}}" data-theme="{{DEFAULT_THEME}}" data-default-theme="{{DEFAULT_THEME}}">
   <header>
     <div class="title"><span class="dot"></span><span id="filename">SuperMarkdown</span></div>
     <form id="addr-form" onsubmit="navigateAddressBar(event)">
@@ -1442,7 +1709,20 @@ function M._build_html()
         <button type="button" id="btn-layout-full" class="{{ACTIVE_FULL}}" data-layout="full" onclick="setLayout('full')" title="Full screen width layout (100%)">Full</button>
       </div>
       <button id="btn-diff" onclick="toggleDiff()">Git Diff</button>
-      <button id="btn-theme" onclick="toggleTheme()">Theme</button>
+      <select id="theme-select" title="Choose reading theme" aria-label="Reading theme" onchange="setTheme(this.value)">
+        <optgroup label="Dark Reading">
+          <option value="dark">Tokyo Night</option>
+          <option value="nord">Nord</option>
+          <option value="gruvbox">Gruvbox Dark</option>
+          <option value="catppuccin">Catppuccin Mocha</option>
+          <option value="high-contrast">High Contrast</option>
+        </optgroup>
+        <optgroup label="Light &amp; Paper">
+          <option value="light">GitHub Light</option>
+          <option value="sepia">Warm Sepia</option>
+          <option value="solarized-light">Solarized Light</option>
+        </optgroup>
+      </select>
       <button id="btn-close" onclick="closePreview()" title="Close browser preview">✕ Close</button>
     </div>
   </header>
@@ -1488,55 +1768,109 @@ function M._build_html()
     let renderToken = 0;
     let isPolling = false;
 
-    function initMermaid(isLight) {
+    const THEME_ORDER = ["dark", "nord", "gruvbox", "catppuccin", "high-contrast", "light", "sepia", "solarized-light"];
+    const VALID_THEMES = new Set(THEME_ORDER);
+    const LIGHT_THEMES = new Set(["light", "sepia", "solarized-light"]);
+    const THEME_STORAGE_KEY = "super-markdown-theme";
+    const THEME_SERVER_STORAGE_KEY = "super-markdown-theme-server";
+    let currentTheme = normalizeTheme(document.body.dataset.defaultTheme || "dark");
+    let lastServerTheme = null;
+
+    function normalizeTheme(name) {
+      const t = String(name || "").trim().toLowerCase();
+      if (VALID_THEMES.has(t)) return t;
+      if (t === "paper" || t === "warm") return "sepia";
+      if (t === "solarized") return "solarized-light";
+      if (t === "mocha") return "catppuccin";
+      if (t === "hc" || t === "high_contrast") return "high-contrast";
+      return "dark";
+    }
+
+    function isLightTheme(name) {
+      return LIGHT_THEMES.has(normalizeTheme(name));
+    }
+
+    const MERMAID_THEMES = {
+      light: {
+        background: "#ffffff", primaryColor: "#dbeafe", primaryTextColor: "#1e293b", primaryBorderColor: "#2563eb",
+        secondaryColor: "#ede9fe", secondaryTextColor: "#3b0764", secondaryBorderColor: "#7c3aed",
+        tertiaryColor: "#dcfce7", tertiaryTextColor: "#14532d", tertiaryBorderColor: "#16a34a",
+        lineColor: "#475569", textColor: "#1f2937",
+        noteBkgColor: "#fef3c7", noteTextColor: "#78350f", noteBorderColor: "#d97706",
+        actorBkg: "#dbeafe", actorBorder: "#2563eb", actorTextColor: "#1e293b",
+        clusterBkg: "#f8fafc", clusterBorder: "#94a3b8", edgeLabelBackground: "#ffffff",
+      },
+      sepia: {
+        background: "#f6efe2", primaryColor: "#eadcc5", primaryTextColor: "#3b2f26", primaryBorderColor: "#9a4d1a",
+        secondaryColor: "#e6d8e8", secondaryTextColor: "#3b2242", secondaryBorderColor: "#7c3aed",
+        tertiaryColor: "#dde8d3", tertiaryTextColor: "#243b18", tertiaryBorderColor: "#3f7d20",
+        lineColor: "#6d5b4b", textColor: "#3b2f26",
+        noteBkgColor: "#f3e1b9", noteTextColor: "#5c3409", noteBorderColor: "#b45309",
+        actorBkg: "#eadcc5", actorBorder: "#9a4d1a", actorTextColor: "#3b2f26",
+        clusterBkg: "#efe6d5", clusterBorder: "#c4b092", edgeLabelBackground: "#f6efe2",
+      },
+      "solarized-light": {
+        background: "#fdf6e3", primaryColor: "#e5eff5", primaryTextColor: "#073642", primaryBorderColor: "#268bd2",
+        secondaryColor: "#ece8f6", secondaryTextColor: "#073642", secondaryBorderColor: "#6c71c4",
+        tertiaryColor: "#eaf0d6", tertiaryTextColor: "#073642", tertiaryBorderColor: "#859900",
+        lineColor: "#586e75", textColor: "#586e75",
+        noteBkgColor: "#eee8d5", noteTextColor: "#586e75", noteBorderColor: "#b58900",
+        actorBkg: "#e5eff5", actorBorder: "#268bd2", actorTextColor: "#073642",
+        clusterBkg: "#eee8d5", clusterBorder: "#93a1a1", edgeLabelBackground: "#fdf6e3",
+      },
+      dark: {
+        background: "#1a1b26", primaryColor: "#29355a", primaryTextColor: "#e0e7ff", primaryBorderColor: "#7aa2f7",
+        secondaryColor: "#31244d", secondaryTextColor: "#e9d5ff", secondaryBorderColor: "#bb9af7",
+        tertiaryColor: "#1f3a2e", tertiaryTextColor: "#d9f99d", tertiaryBorderColor: "#9ece6a",
+        lineColor: "#7dcfff", textColor: "#c0caf5",
+        noteBkgColor: "#3b2f1e", noteTextColor: "#fde68a", noteBorderColor: "#e0af68",
+        actorBkg: "#29355a", actorBorder: "#7aa2f7", actorTextColor: "#c0caf5",
+        clusterBkg: "#24283b", clusterBorder: "#565f89", edgeLabelBackground: "#1a1b26",
+      },
+      nord: {
+        background: "#2e3440", primaryColor: "#3b4252", primaryTextColor: "#eceff4", primaryBorderColor: "#88c0d0",
+        secondaryColor: "#434c5e", secondaryTextColor: "#e5e9f0", secondaryBorderColor: "#b48ead",
+        tertiaryColor: "#36443d", tertiaryTextColor: "#e5e9f0", tertiaryBorderColor: "#a3be8c",
+        lineColor: "#81a1c1", textColor: "#eceff4",
+        noteBkgColor: "#434c5e", noteTextColor: "#ebcb8b", noteBorderColor: "#ebcb8b",
+        actorBkg: "#3b4252", actorBorder: "#88c0d0", actorTextColor: "#eceff4",
+        clusterBkg: "#353c4a", clusterBorder: "#4c566a", edgeLabelBackground: "#2e3440",
+      },
+      gruvbox: {
+        background: "#282828", primaryColor: "#3c3836", primaryTextColor: "#ebdbb2", primaryBorderColor: "#fabd2f",
+        secondaryColor: "#44343c", secondaryTextColor: "#ebdbb2", secondaryBorderColor: "#d3869b",
+        tertiaryColor: "#343d2a", tertiaryTextColor: "#ebdbb2", tertiaryBorderColor: "#b8bb26",
+        lineColor: "#8ec07c", textColor: "#ebdbb2",
+        noteBkgColor: "#3c3836", noteTextColor: "#fabd2f", noteBorderColor: "#fe8019",
+        actorBkg: "#3c3836", actorBorder: "#fabd2f", actorTextColor: "#ebdbb2",
+        clusterBkg: "#32302f", clusterBorder: "#665c54", edgeLabelBackground: "#282828",
+      },
+      catppuccin: {
+        background: "#1e1e2e", primaryColor: "#313244", primaryTextColor: "#cdd6f4", primaryBorderColor: "#b4befe",
+        secondaryColor: "#362b47", secondaryTextColor: "#f5e0dc", secondaryBorderColor: "#cba6f7",
+        tertiaryColor: "#243b30", tertiaryTextColor: "#cdd6f4", tertiaryBorderColor: "#a6e3a1",
+        lineColor: "#89dceb", textColor: "#cdd6f4",
+        noteBkgColor: "#38342a", noteTextColor: "#f9e2af", noteBorderColor: "#f9e2af",
+        actorBkg: "#313244", actorBorder: "#b4befe", actorTextColor: "#cdd6f4",
+        clusterBkg: "#28283c", clusterBorder: "#585b70", edgeLabelBackground: "#1e1e2e",
+      },
+      "high-contrast": {
+        background: "#000000", primaryColor: "#0d1117", primaryTextColor: "#ffffff", primaryBorderColor: "#79c0ff",
+        secondaryColor: "#161b22", secondaryTextColor: "#ffffff", secondaryBorderColor: "#d2a8ff",
+        tertiaryColor: "#0b2214", tertiaryTextColor: "#ffffff", tertiaryBorderColor: "#56d364",
+        lineColor: "#79c0ff", textColor: "#ffffff",
+        noteBkgColor: "#161b22", noteTextColor: "#ffffff", noteBorderColor: "#e3b341",
+        actorBkg: "#0d1117", actorBorder: "#79c0ff", actorTextColor: "#ffffff",
+        clusterBkg: "#0a0c10", clusterBorder: "#8b949e", edgeLabelBackground: "#000000",
+      },
+    };
+
+    function initMermaid(themeOrIsLight) {
       if (!window.mermaid) return;
-      const themeVars = isLight
-        ? {
-            background: "#ffffff",
-            primaryColor: "#dbeafe",
-            primaryTextColor: "#1e293b",
-            primaryBorderColor: "#2563eb",
-            secondaryColor: "#ede9fe",
-            secondaryTextColor: "#3b0764",
-            secondaryBorderColor: "#7c3aed",
-            tertiaryColor: "#dcfce7",
-            tertiaryTextColor: "#14532d",
-            tertiaryBorderColor: "#16a34a",
-            lineColor: "#475569",
-            textColor: "#1f2937",
-            noteBkgColor: "#fef3c7",
-            noteTextColor: "#78350f",
-            noteBorderColor: "#d97706",
-            actorBkg: "#dbeafe",
-            actorBorder: "#2563eb",
-            actorTextColor: "#1e293b",
-            clusterBkg: "#f8fafc",
-            clusterBorder: "#94a3b8",
-            edgeLabelBackground: "#ffffff",
-          }
-        : {
-            background: "#1a1b26",
-            primaryColor: "#29355a",
-            primaryTextColor: "#e0e7ff",
-            primaryBorderColor: "#7aa2f7",
-            secondaryColor: "#31244d",
-            secondaryTextColor: "#e9d5ff",
-            secondaryBorderColor: "#bb9af7",
-            tertiaryColor: "#1f3a2e",
-            tertiaryTextColor: "#d9f99d",
-            tertiaryBorderColor: "#9ece6a",
-            lineColor: "#7dcfff",
-            textColor: "#c0caf5",
-            noteBkgColor: "#3b2f1e",
-            noteTextColor: "#fde68a",
-            noteBorderColor: "#e0af68",
-            actorBkg: "#29355a",
-            actorBorder: "#7aa2f7",
-            actorTextColor: "#c0caf5",
-            clusterBkg: "#24283b",
-            clusterBorder: "#565f89",
-            edgeLabelBackground: "#1a1b26",
-          };
+      const themeName = typeof themeOrIsLight === "boolean"
+        ? (themeOrIsLight ? "light" : "dark")
+        : normalizeTheme(themeOrIsLight);
+      const themeVars = MERMAID_THEMES[themeName] || MERMAID_THEMES.dark;
       mermaid.initialize({
         startOnLoad: false,
         theme: "base",
@@ -1550,7 +1884,7 @@ function M._build_html()
       });
     }
 
-    initMermaid(false);
+    initMermaid(currentTheme);
 
     function highlightMermaidSource(code) {
       return code.split("\n").map((line) => {
@@ -2366,16 +2700,78 @@ function M._build_html()
     })();
 
     function applyTheme(t) {
-      document.body.classList.toggle("light", t === "light");
-      initMermaid(t === "light");
+      const next = normalizeTheme(t);
+      currentTheme = next;
+      document.body.dataset.theme = next;
+      document.body.classList.toggle("light", isLightTheme(next));
+      const sel = document.getElementById("theme-select");
+      if (sel && sel.value !== next) sel.value = next;
+      initMermaid(next);
+      return next;
+    }
+    function setTheme(name, opts) {
+      const options = opts || {};
+      const next = applyTheme(name);
+      userTheme = next;
+      if (options.save !== false) {
+        writeStorage(THEME_STORAGE_KEY, next);
+      }
+      if (options.persistToServer !== false) {
+        lastServerTheme = next;
+        fetch("/api/theme?name=" + encodeURIComponent(next), { method: "POST", cache: "no-store" }).catch(() => {});
+      }
+      if (options.rerender !== false) {
+        lastKey = "";
+        poll();
+      }
+      return next;
+    }
+    function syncThemeFromServer(serverThemeRaw) {
+      if (!serverThemeRaw) return currentTheme;
+      const serverTheme = normalizeTheme(serverThemeRaw);
+      if (lastServerTheme === null) {
+        const savedUser = readStorage(THEME_STORAGE_KEY);
+        const savedServer = readStorage(THEME_SERVER_STORAGE_KEY);
+        if (!savedUser || !VALID_THEMES.has(savedUser)) {
+          applyTheme(serverTheme);
+          writeStorage(THEME_SERVER_STORAGE_KEY, serverTheme);
+        } else if (savedServer && savedServer !== serverTheme) {
+          userTheme = serverTheme;
+          applyTheme(serverTheme);
+          writeStorage(THEME_STORAGE_KEY, serverTheme);
+          writeStorage(THEME_SERVER_STORAGE_KEY, serverTheme);
+        } else {
+          userTheme = savedUser;
+          applyTheme(savedUser);
+          writeStorage(THEME_SERVER_STORAGE_KEY, serverTheme);
+        }
+        lastServerTheme = serverTheme;
+      } else if (serverTheme !== lastServerTheme) {
+        lastServerTheme = serverTheme;
+        userTheme = serverTheme;
+        applyTheme(serverTheme);
+        writeStorage(THEME_STORAGE_KEY, serverTheme);
+        writeStorage(THEME_SERVER_STORAGE_KEY, serverTheme);
+      }
+      return currentTheme;
     }
     function toggleTheme() {
-      const next = document.body.classList.contains("light") ? "dark" : "light";
-      userTheme = next;
-      applyTheme(next);
-      lastKey = "";
-      poll();
+      const idx = THEME_ORDER.indexOf(currentTheme);
+      const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      return setTheme(next);
     }
+
+    (function initTheme() {
+      const defaultTheme = normalizeTheme(document.body.dataset.defaultTheme || "dark");
+      const savedUser = readStorage(THEME_STORAGE_KEY);
+      const savedServer = readStorage(THEME_SERVER_STORAGE_KEY);
+      if (savedUser && VALID_THEMES.has(savedUser) && (!savedServer || savedServer === defaultTheme)) {
+        userTheme = savedUser;
+        applyTheme(savedUser);
+      } else {
+        applyTheme(defaultTheme);
+      }
+    })();
     function toggleDiff() {
       document.getElementById("diff-panel").classList.toggle("open");
     }
@@ -2594,7 +2990,8 @@ function M._build_html()
         const data = await res.json();
         const diffBase = data.diff_base || "HEAD";
         const diffCount = (data.diff_hunks || []).length;
-        const key = `${data.filename}:${data.version}:${data.tick}:${userTheme || data.theme}:${diffBase}:${diffCount}`;
+        const activeTheme = syncThemeFromServer(data.theme);
+        const key = `${data.filename}:${data.version}:${data.tick}:${activeTheme}:${diffBase}:${diffCount}`;
         syncBranchSelector(data.diff_branches || [], diffBase);
         syncLayoutFromServer(data.layout);
         if (key !== lastKey) {
@@ -2603,7 +3000,7 @@ function M._build_html()
           lastChangedSections = data.changed_sections || [];
           document.getElementById("filename").textContent = data.filename;
           document.title = data.filename + " — SuperMarkdown";
-          applyTheme(userTheme || data.theme);
+          applyTheme(activeTheme);
           renderDiffPanel(data.diff_stats || {}, data.diff_hunks || [], diffBase);
           await renderMarkdown(data.markdown || "");
           applyChangesOnlyView(lastChangedSections, diffBase);
@@ -2629,6 +3026,7 @@ function M._build_html()
   return (tpl
     :gsub("{{BODY_CLASS}}", body_class)
     :gsub("{{DEFAULT_LAYOUT}}", default_layout)
+    :gsub("{{DEFAULT_THEME}}", default_theme)
     :gsub("{{ACTIVE_CENTERED}}", default_layout == "centered" and "active" or "")
     :gsub("{{ACTIVE_WIDE}}", default_layout == "wide" and "active" or "")
     :gsub("{{ACTIVE_FULL}}", default_layout == "full" and "active" or ""))
@@ -2655,6 +3053,9 @@ function M.start(bufnr, opts)
   opts = opts or {}
   if opts.layout then
     M.set_layout(opts.layout, { silent = true })
+  end
+  if opts.theme then
+    M.set_theme(opts.theme, { silent = true })
   end
   active_buf = bufnr
   active_version = active_version + 1
@@ -2868,6 +3269,24 @@ function M.start(bufnr, opts)
             resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, layout = active_layout }))
           else
             resp = http_response("400 Bad Request", "application/json", vim.fn.json_encode({ ok = false, error = "Invalid layout (use: centered, wide, full)" }))
+          end
+        elseif path == "/api/theme" then
+          local name_enc = (query or ""):match("name=([^&]+)") or (query or ""):match("theme=([^&]+)")
+          local name = url_decode(name_enc)
+          if name == "" and req_body ~= "" then
+            local ok_j, parsed = pcall(vim.json.decode, req_body)
+            if ok_j and type(parsed) == "table" and type(parsed.theme or parsed.name) == "string" then
+              name = parsed.theme or parsed.name
+            else
+              name = vim.trim(req_body)
+            end
+          end
+          local normalized = normalize_theme(name)
+          if normalized then
+            local active_theme = M.set_theme(normalized, { silent = true })
+            resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, theme = active_theme }))
+          else
+            resp = http_response("400 Bad Request", "application/json", vim.fn.json_encode({ ok = false, error = "Invalid theme" }))
           end
         elseif path == "/api/close" then
           resp = http_response("200 OK", "application/json", '{"closed":true}')

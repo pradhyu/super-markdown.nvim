@@ -83,7 +83,7 @@ Choose between the **built-in native Neovim split preview** and a **full Chromiu
   - **Toggle Editor Split (`<leader>me` / `:SuperMarkdown toggle_editor`)**: Hide or restore the editable source split.
   - **Interval Auto-Refresh (`<leader>ma` / `:SuperMarkdown auto_refresh`)**: Automatically reloads external / AI-agent file edits.
 - **Full Browser Live Preview Inside Neovim (`<leader>mW` / `<leader>mB` / `:SuperMarkdown web`)**:
-  - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible, **drag-resizable TOC outline sidebar with instant quick filter** (double-click divider to reset), **Git Diff drawer**, light/dark theme toggle, and live cursor scroll sync.
+  - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible, **drag-resizable TOC outline sidebar with instant quick filter** (double-click divider to reset), **Git Diff drawer**, **8 reading themes** (Tokyo Night, Nord, Gruvbox Dark, Catppuccin Mocha, High Contrast, GitHub Light, Warm Sepia, Solarized Light) with matching Mermaid palettes, and live cursor scroll sync.
   - **External Browser Mode (`open_in = "external"`, default, or `:SuperMarkdown web_external`)**: Opens the live preview in your OS browser for true HiDPI vector Mermaid SVGs (or a chromeless side-by-side app window via `<leader>mB` / `:SuperMarkdown web_side`).
   - **In-Neovim `:terminal` Split (`open_in = "nvim"` or `:SuperMarkdown web_nvim`)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
   - **Browser-Only Mode (`<leader>mO` / `:SuperMarkdown web_only` / `split = "only"`)**: Opens the in-Neovim Carbonyl browser full-window (hiding the editor split) for pure browser reading inside Neovim; press `e` or `o` in Normal mode to bring the editor split back, or `q` to close and return to your Markdown buffer.
@@ -264,6 +264,7 @@ As markdowns have become the **new executable code for specifications written by
     web_preview = {
       open_in = "external",      -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split)
       layout = "centered",       -- "centered" (1120px reading column) | "wide" (1480px) | "full" (100% full screen width)
+      theme = "auto",            -- "auto" | "dark" | "light" | "sepia" | "solarized-light" | "nord" | "gruvbox" | "catppuccin" | "high-contrast"
       terminal_browser = "auto", -- "auto" (detects carbonyl) | binary name or path
       terminal_browser_args = {},-- e.g. { "--fps=30", "--zoom=100" }
       split = "vsplit",          -- "vsplit" | "split" | "tab" | "float" | "only" (browser-only full window)
@@ -314,6 +315,7 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 | Normal | — | `:SuperMarkdown web_external` | Open live browser preview in an external OS browser window |
 | Normal | — | `:SuperMarkdown web_mode [nvim\|builtin\|external\|cycle]` | Switch or cycle `web_preview.open_in` at runtime |
 | Normal | — | `:SuperMarkdown web_layout [centered\|wide\|full\|cycle]` | Switch or cycle browser preview width layout (`centered` / `wide` / `full`) |
+| Normal | — | `:SuperMarkdown web_theme [auto\|dark\|light\|sepia\|solarized-light\|nord\|gruvbox\|catppuccin\|high-contrast\|cycle]` | Switch or cycle browser reading theme |
 | Normal | — | `:SuperMarkdown web_stop` | Stop live web preview server and close in-Neovim browser split |
 | Normal | `<leader>mC` | `:SuperMarkdown vscode` | Open current Markdown file in VS Code at cursor `line:col` |
 | Normal | `<leader>mV` | `:SuperMarkdown reader` | Open Reader Mode (preview pane + TOC sidebar, hide editor) |
@@ -445,6 +447,7 @@ require("super-markdown").setup({
     port = 0,                    -- 0 = auto-pick available localhost port
     open_in = "external",        -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl full browser in Neovim split) | "builtin" (native Neovim split)
     layout = "centered",         -- "centered" (1120px reading column) | "wide" (1480px) | "full" (100% full screen width)
+    theme = "auto",              -- "auto" | "dark" | "light" | "sepia" | "solarized-light" | "nord" | "gruvbox" | "catppuccin" | "high-contrast"
     terminal_browser = "auto",   -- "auto" (detects carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
     split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"
