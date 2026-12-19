@@ -126,6 +126,7 @@ local function build_sections(context)
     title = "󰉋 TOC Sidebar Shortcuts",
     items = {
       { "j / k", "Move & live-preview heading in viewer / editor" },
+      { "/ / f / Click top", "Quick-filter headings live at top of TOC (c or <Esc> to clear)" },
       { "<CR> / o / Click", "Jump to heading & focus viewer / editor" },
       { "<Tab> / p", "Peek heading without leaving sidebar" },
       { "<Space> / za", "Toggle collapse / expand section (incl. leaf headings)" },

@@ -1059,15 +1059,73 @@ function M._build_html()
       flex-shrink: 0;
       border-right: 1px solid var(--border);
       background: var(--surface);
-      padding: 16px 12px;
+      padding: 0;
       position: sticky;
       top: 46px;
       height: calc(100vh - 46px);
-      overflow-y: auto;
+      overflow: hidden;
       font-size: 13px;
       display: none;
     }
-    #toc-sidebar.open { display: block; }
+    #toc-sidebar.open { display: flex; flex-direction: column; }
+    .toc-filter-wrap {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 10px 10px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    #toc-filter {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    #toc-filter:focus { border-color: var(--accent); }
+    #toc-filter-count {
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      display: none;
+    }
+    #toc-filter-count.visible { display: inline; }
+    #toc-filter-clear {
+      display: none;
+      padding: 2px 6px;
+      font-size: 11px;
+      line-height: 1.2;
+      color: var(--muted);
+    }
+    #toc-filter-clear.visible { display: inline-flex; align-items: center; justify-content: center; }
+    #toc-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 10px 16px;
+    }
+    #toc-list a.toc-hidden { display: none; }
+    #toc-list a.toc-focused { background: var(--bg); color: var(--accent); outline: 1px solid var(--accent); }
+    #toc-list mark.toc-match {
+      background: var(--mod-bg);
+      color: var(--amber);
+      border-radius: 2px;
+      padding: 0 1px;
+    }
+    #toc-empty {
+      display: none;
+      padding: 12px 14px;
+      color: var(--muted);
+      font-size: 12px;
+      font-style: italic;
+    }
+    #toc-empty.visible { display: block; }
     #toc-resizer {
       display: none;
       width: 6px;
@@ -1389,7 +1447,15 @@ function M._build_html()
     </div>
   </header>
   <div class="layout">
-    <aside id="toc-sidebar"></aside>
+    <aside id="toc-sidebar">
+      <div class="toc-filter-wrap">
+        <input id="toc-filter" type="text" placeholder="Filter TOC..." aria-label="Filter TOC headings" autocomplete="off" spellcheck="false" />
+        <span id="toc-filter-count" aria-live="polite"></span>
+        <button type="button" id="toc-filter-clear" onclick="clearTocFilter()" title="Clear filter (Esc)" aria-label="Clear TOC filter">✕</button>
+      </div>
+      <nav id="toc-list"></nav>
+      <div id="toc-empty">No matching headings</div>
+    </aside>
     <div id="toc-resizer" role="separator" aria-orientation="vertical" aria-label="Resize TOC sidebar" tabindex="0" title="Drag to resize TOC (double-click to reset)"></div>
     <main>
       <div id="changes-focus-banner"></div>
@@ -1740,10 +1806,143 @@ function M._build_html()
       }
     }
 
+    let tocFocusedIndex = -1;
+
+    function highlightTocText(rawText, tokens) {
+      if (!tokens || tokens.length === 0) return escapeHtml(rawText);
+      const pattern = tokens.map((t) => escapeRegex(t)).join("|");
+      if (!pattern) return escapeHtml(rawText);
+      const re = new RegExp(`(${pattern})`, "gi");
+      return String(rawText).split(re).map((part, idx) => (
+        idx % 2 === 1 ? `<mark class="toc-match">${escapeHtml(part)}</mark>` : escapeHtml(part)
+      )).join("");
+    }
+
+    function getVisibleTocLinks() {
+      const listEl = document.getElementById("toc-list");
+      if (!listEl) return [];
+      return Array.from(listEl.querySelectorAll("a")).filter((a) => !a.classList.contains("toc-hidden"));
+    }
+
+    function updateTocFocus(nextIndex) {
+      const visible = getVisibleTocLinks();
+      const listEl = document.getElementById("toc-list");
+      if (listEl) {
+        listEl.querySelectorAll("a.toc-focused").forEach((a) => a.classList.remove("toc-focused"));
+      }
+      if (visible.length === 0 || nextIndex < 0) {
+        tocFocusedIndex = -1;
+        return null;
+      }
+      const clamped = ((nextIndex % visible.length) + visible.length) % visible.length;
+      tocFocusedIndex = clamped;
+      const target = visible[clamped];
+      target.classList.add("toc-focused");
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ block: "nearest" });
+      }
+      return target;
+    }
+
+    function jumpToTocLink(link) {
+      if (!link) return;
+      const href = link.getAttribute("href") || "";
+      if (href.startsWith("#")) {
+        const target = document.getElementById(href.slice(1));
+        if (target && typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+    }
+
+    function filterToc(rawQuery) {
+      const input = document.getElementById("toc-filter");
+      const listEl = document.getElementById("toc-list");
+      const countEl = document.getElementById("toc-filter-count");
+      const clearBtn = document.getElementById("toc-filter-clear");
+      const emptyEl = document.getElementById("toc-empty");
+      if (!listEl) return { visible: 0, total: 0 };
+
+      const q = rawQuery !== undefined ? String(rawQuery) : (input ? input.value : "");
+      if (input && rawQuery !== undefined && input.value !== q) {
+        input.value = q;
+      }
+      const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const links = Array.from(listEl.querySelectorAll("a"));
+      let visible = 0;
+
+      links.forEach((a) => {
+        const rawTitle = a.dataset.title || a.textContent || "";
+        const lower = rawTitle.toLowerCase();
+        const match = tokens.length === 0 || tokens.every((tok) => lower.includes(tok));
+        a.classList.toggle("toc-hidden", !match);
+        a.innerHTML = match ? highlightTocText(rawTitle, tokens) : escapeHtml(rawTitle);
+        if (match) visible++;
+      });
+
+      const hasQuery = tokens.length > 0;
+      if (countEl) {
+        countEl.textContent = hasQuery ? `${visible}/${links.length}` : "";
+        countEl.classList.toggle("visible", hasQuery);
+      }
+      if (clearBtn) {
+        clearBtn.classList.toggle("visible", hasQuery);
+      }
+      if (emptyEl) {
+        emptyEl.classList.toggle("visible", hasQuery && links.length > 0 && visible === 0);
+      }
+      updateTocFocus(hasQuery && visible > 0 ? 0 : -1);
+      return { visible, total: links.length };
+    }
+
+    function clearTocFilter() {
+      const input = document.getElementById("toc-filter");
+      if (input) {
+        input.value = "";
+        if (typeof input.focus === "function") input.focus();
+      }
+      return filterToc("");
+    }
+
+    (function setupTocFilter() {
+      const input = document.getElementById("toc-filter");
+      if (!input) return;
+      input.addEventListener("input", () => filterToc(input.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          updateTocFocus(tocFocusedIndex < 0 ? 0 : tocFocusedIndex + 1);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          const vis = getVisibleTocLinks();
+          updateTocFocus(tocFocusedIndex < 0 ? vis.length - 1 : tocFocusedIndex - 1);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const vis = getVisibleTocLinks();
+          const target = (tocFocusedIndex >= 0 && vis[tocFocusedIndex]) ? vis[tocFocusedIndex] : vis[0];
+          jumpToTocLink(target);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          if (input.value) {
+            clearTocFilter();
+          } else if (typeof input.blur === "function") {
+            input.blur();
+          }
+        }
+      });
+    })();
+
     function toggleToc() {
       const el = document.getElementById("toc-sidebar");
       el.classList.toggle("open");
-      document.getElementById("btn-toc").classList.toggle("active", el.classList.contains("open"));
+      const isOpen = el.classList.contains("open");
+      document.getElementById("btn-toc").classList.toggle("active", isOpen);
+      if (isOpen) {
+        const filterInput = document.getElementById("toc-filter");
+        if (filterInput && typeof filterInput.focus === "function") {
+          requestAnimationFrame(() => filterInput.focus());
+        }
+      }
       scheduleMermaidRefit();
     }
     function toggleSync() {
@@ -2246,14 +2445,19 @@ function M._build_html()
       });
 
       // Populate Vellum-style TOC outline sidebar
-      const tocEl = document.getElementById("toc-sidebar");
-      const headings = el.querySelectorAll("h1, h2, h3, h4");
-      tocEl.innerHTML = Array.from(headings).map((h, i) => {
-        const id = "sec-" + i;
-        h.id = id;
-        const lvl = parseInt(h.tagName.slice(1), 10) || 1;
-        return `<a href="#${id}" style="padding-left:${(lvl - 1) * 12 + 8}px">${escapeHtml(h.textContent)}</a>`;
-      }).join("");
+      const tocListEl = document.getElementById("toc-list");
+      const headings = el.querySelectorAll("h1, h2, h3, h4, h5, h6");
+      if (tocListEl) {
+        tocListEl.innerHTML = Array.from(headings).map((h, i) => {
+          const id = "sec-" + i;
+          h.id = id;
+          const lvl = parseInt(h.tagName.slice(1), 10) || 1;
+          const rawTitle = (h.textContent || "").trim();
+          const escTitle = escapeHtml(rawTitle);
+          return `<a href="#${id}" data-title="${escTitle}" title="${escTitle}" style="padding-left:${(lvl - 1) * 12 + 8}px">${escTitle}</a>`;
+        }).join("");
+        filterToc();
+      }
 
       // Enable click-to-zoom on regular markdown images
       el.querySelectorAll("img").forEach((img) => {

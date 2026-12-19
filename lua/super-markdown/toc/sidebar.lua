@@ -13,6 +13,9 @@ local visible_items = {}
 local collapsed_headings = {}
 local collapsed_by_buf = {}
 local max_level = nil
+local filter_query = ""
+local filter_win = nil
+local filter_buf = nil
 local augroup_id = nil
 local global_augroup_id = nil
 local buffer_augroup_id = nil
@@ -189,6 +192,152 @@ function M.resize(delta, opts)
   return M.set_width(M.get_width() + delta, opts)
 end
 
+local function matches_filter(heading, query)
+  local trimmed = vim.trim(tostring(query or "")):lower()
+  if trimmed == "" then
+    return true
+  end
+  local hay = ((heading.title or "") .. " " .. (heading.badge or "")):lower()
+  for tok in trimmed:gmatch("%S+") do
+    if not hay:find(tok, 1, true) then
+      return false
+    end
+  end
+  return true
+end
+
+function M.get_filter()
+  return filter_query
+end
+
+function M.close_filter_input()
+  local fw = filter_win
+  local fb = filter_buf
+  filter_win = nil
+  filter_buf = nil
+  if fw and vim.api.nvim_win_is_valid(fw) then
+    pcall(vim.api.nvim_win_close, fw, true)
+  end
+  if fb and vim.api.nvim_buf_is_valid(fb) then
+    pcall(vim.api.nvim_buf_delete, fb, { force = true })
+  end
+end
+
+function M.set_filter(query)
+  filter_query = vim.trim(tostring(query or ""))
+  if M.is_open() then
+    M.refresh()
+    if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) and #visible_items > 0 then
+      pcall(vim.api.nvim_win_set_cursor, sidebar_win, { 3, 0 })
+    end
+  end
+  return filter_query
+end
+
+function M.clear_filter()
+  M.close_filter_input()
+  filter_query = ""
+  if M.is_open() then
+    M.refresh()
+    M.sync_cursor()
+  end
+end
+
+function M.open_filter()
+  if not M.is_open() or not (sidebar_win and vim.api.nvim_win_is_valid(sidebar_win)) then
+    return
+  end
+  M.close_filter_input()
+
+  local sb_w = math.max(20, M.get_width())
+  local fbuf = vim.api.nvim_create_buf(false, true)
+  vim.bo[fbuf].buftype = "nofile"
+  vim.bo[fbuf].bufhidden = "wipe"
+  vim.bo[fbuf].swapfile = false
+  vim.bo[fbuf].filetype = "supermarkdown_toc_filter"
+  vim.api.nvim_buf_set_lines(fbuf, 0, -1, false, { filter_query })
+
+  local fwin = vim.api.nvim_open_win(fbuf, true, {
+    relative = "win",
+    win = sidebar_win,
+    row = 0,
+    col = 0,
+    width = math.max(18, sb_w - 2),
+    height = 1,
+    style = "minimal",
+    border = "single",
+    title = " 󰍉 Filter TOC ",
+    title_pos = "left",
+    zindex = 60,
+  })
+  filter_buf = fbuf
+  filter_win = fwin
+
+  local function finish_filter(jump_now)
+    vim.cmd("stopinsert")
+    M.close_filter_input()
+    if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+      pcall(vim.api.nvim_set_current_win, sidebar_win)
+      if jump_now and #visible_items > 0 then
+        local row = vim.api.nvim_win_get_cursor(sidebar_win)[1]
+        if row < 3 or row > (#visible_items + 2) then
+          pcall(vim.api.nvim_win_set_cursor, sidebar_win, { 3, 0 })
+        end
+        M.jump_to_heading(true)
+      end
+    end
+  end
+
+  local function step_sidebar(delta)
+    if not (sidebar_win and vim.api.nvim_win_is_valid(sidebar_win)) or #visible_items == 0 then
+      return
+    end
+    local cur = vim.api.nvim_win_get_cursor(sidebar_win)[1]
+    local idx = math.max(1, math.min(#visible_items, (cur - 2) + delta))
+    pcall(vim.api.nvim_win_set_cursor, sidebar_win, { idx + 2, 0 })
+    M.preview_heading()
+  end
+
+  vim.api.nvim_create_autocmd({ "TextChangedI", "TextChanged" }, {
+    buffer = fbuf,
+    callback = function()
+      if not vim.api.nvim_buf_is_valid(fbuf) then return end
+      local text = vim.api.nvim_buf_get_lines(fbuf, 0, 1, false)[1] or ""
+      M.set_filter(text)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufLeave", {
+    buffer = fbuf,
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        if filter_buf == fbuf then
+          M.close_filter_input()
+        end
+      end)
+    end,
+  })
+
+  local fmap = function(mode, lhs, rhs)
+    vim.keymap.set(mode, lhs, rhs, { buffer = fbuf, nowait = true, silent = true })
+  end
+  fmap({ "i", "n" }, "<CR>", function() finish_filter(true) end)
+  fmap({ "i", "n" }, "<Esc>", function() finish_filter(false) end)
+  fmap("i", "<C-n>", function() step_sidebar(1) end)
+  fmap("i", "<Down>", function() step_sidebar(1) end)
+  fmap("i", "<C-p>", function() step_sidebar(-1) end)
+  fmap("i", "<Up>", function() step_sidebar(-1) end)
+  fmap("i", "<C-u>", function()
+    if vim.api.nvim_buf_is_valid(fbuf) then
+      vim.api.nvim_buf_set_lines(fbuf, 0, -1, false, { "" })
+      M.set_filter("")
+    end
+  end)
+
+  vim.cmd("startinsert!")
+end
+
 function M.set_position(pos)
   config.options.toc = config.options.toc or {}
   config.options.toc.sidebar = config.options.toc.sidebar or {}
@@ -337,6 +486,8 @@ function M.switch_source(new_buf, new_win)
     collapsed_by_buf[source_buf] = {}
   end
   collapsed_headings = collapsed_by_buf[source_buf]
+  filter_query = ""
+  M.close_filter_input()
 
   attach_source_buf_autocmds()
   M.refresh()
@@ -344,6 +495,8 @@ function M.switch_source(new_buf, new_win)
 end
 
 function M.close()
+  M.close_filter_input()
+  filter_query = ""
   local tab = vim.api.nvim_get_current_tabpage()
   local ts = tab_sidebars[tab]
   if ts then
@@ -494,19 +647,20 @@ function M.refresh()
     end
   end
 
-  -- Filter visible items taking collapsed state and max_level into account
+  -- Filter visible items taking active quick filter, collapsed state, and max_level into account
   visible_items = {}
+  local has_filter = filter_query ~= ""
   local skip_until_level = nil
   for _, h in ipairs(headings) do
-    if skip_until_level then
+    if not has_filter and skip_until_level then
       if h.level <= skip_until_level then
         skip_until_level = nil
       end
     end
 
-    if not skip_until_level then
-      if not max_level or h.level <= max_level then
-        local is_col = collapsed_headings[h.lnum] == true
+    if (has_filter and matches_filter(h, filter_query)) or (not has_filter and not skip_until_level) then
+      if has_filter or not max_level or h.level <= max_level then
+        local is_col = (not has_filter) and (collapsed_headings[h.lnum] == true)
         local indent = string.rep("  ", h.level - 1)
         local fold_sym = "  "
         local suffix = ""
@@ -540,7 +694,7 @@ function M.refresh()
           suffix = suffix,
         })
 
-        if is_col and h.has_children then
+        if not has_filter and is_col and h.has_children then
           skip_until_level = h.level
         end
       end
@@ -553,14 +707,17 @@ function M.refresh()
     auto_badge = pp.is_auto_refresh_enabled() and " | Auto:ON(a)" or " | Auto:OFF(a)"
   end)
   local top_badge = M.is_scroll_to_top() and "Top(z)" or "Ctr(z)"
-  local side_badge = (M.get_position() == "left") and ("[Left | " .. top_badge .. " | S→R" .. auto_badge .. " | ?]") or ("[Right | " .. top_badge .. " | S→L" .. auto_badge .. " | ?]")
+  local side_badge = (M.get_position() == "left") and ("[Left | " .. top_badge .. " | S→R" .. auto_badge .. " | / | ?]") or ("[Right | " .. top_badge .. " | S→L" .. auto_badge .. " | / | ?]")
+  local header_line = has_filter
+    and string.format(" 󰍉 Filter: %s (%d/%d) [/:edit c:clear]", filter_query, #visible_items, #headings)
+    or (" 󰲡 TOC " .. side_badge)
   local div_w = math.max(20, M.get_width())
   local lines = {
-    " 󰲡 TOC " .. side_badge,
+    header_line,
     string.rep("─", div_w),
   }
   if #visible_items == 0 then
-    table.insert(lines, "  (No headings in document)")
+    table.insert(lines, has_filter and "  (No matching headings)" or "  (No headings in document)")
   else
     for _, item in ipairs(visible_items) do
       table.insert(lines, item.rendered_line)
@@ -926,8 +1083,17 @@ function M.open(opts)
     if not (sidebar_buf and vim.api.nvim_buf_is_valid(sidebar_buf)) then return end
     set_keymap("q", M.close)
     set_keymap("Q", M.close)
-    set_keymap("<Esc>", M.close)
+    set_keymap("<Esc>", function()
+      if filter_query ~= "" then
+        M.clear_filter()
+      else
+        M.close()
+      end
+    end)
     set_keymap("t", M.close)
+    set_keymap("/", M.open_filter)
+    set_keymap("f", M.open_filter)
+    set_keymap("c", M.clear_filter)
     local leader_is_space = (vim.g.mapleader == " ")
     if not leader_is_space then
       set_keymap("<leader>ms", M.close)
@@ -962,10 +1128,12 @@ function M.open(opts)
       end)
     end
 
-    -- Mouse click navigation: move focus to editor/preview at heading, keep sidebar open
+    -- Mouse click navigation: click line 1 to filter, or heading line to jump
     set_keymap("<LeftMouse>", function()
       local mouse = vim.fn.getmousepos()
-      if mouse.winid == sidebar_win and mouse.line > 2 then
+      if mouse.winid == sidebar_win and mouse.line == 1 then
+        M.open_filter()
+      elseif mouse.winid == sidebar_win and mouse.line > 2 then
         pcall(vim.api.nvim_win_set_cursor, sidebar_win, { mouse.line, 0 })
         M.jump_to_heading(true)
       end

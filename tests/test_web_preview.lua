@@ -57,6 +57,10 @@ assert_true(html:find('id="toc-resizer"', 1, true) ~= nil, "HTML includes dragga
 assert_true(html:find("setupTocResizer", 1, true) ~= nil, "HTML includes TOC sidebar resize drag/keyboard logic")
 assert_true(html:find("setTocWidth", 1, true) ~= nil, "HTML includes setTocWidth helper with localStorage persistence")
 assert_true(html:find("super-markdown-toc-width", 1, true) ~= nil, "HTML persists browser TOC width in localStorage")
+assert_true(html:find('id="toc-filter"', 1, true) ~= nil, "HTML includes quick filter input at top of TOC")
+assert_true(html:find('id="toc-list"', 1, true) ~= nil, "HTML includes dedicated scrollable TOC list container")
+assert_true(html:find("filterToc", 1, true) ~= nil, "HTML includes live filterToc() function")
+assert_true(html:find("clearTocFilter", 1, true) ~= nil, "HTML includes clearTocFilter() action")
 assert_true(html:find("highlight.min.js", 1, true) ~= nil, "HTML includes Highlight.js for color syntax highlighting")
 assert_true(html:find("highlightMermaidSource", 1, true) ~= nil, "HTML includes color syntax highlighter for Mermaid source")
 assert_true(html:find("themeVariables", 1, true) ~= nil, "HTML configures rich color themeVariables for Mermaid diagrams")
@@ -239,6 +243,37 @@ assert_eq(vim.fn.strdisplaywidth(div_line), 48, "TOC sidebar divider updates to 
 local reset_w = toc_sidebar.set_width("reset", { silent = true })
 assert_eq(reset_w, 36, "toc_sidebar.set_width('reset') restores default 36 columns")
 toc_sidebar.close()
+
+-- [Test 3.66] Neovim TOC sidebar quick filter (multi-token match, header count, clear)
+print("\n[Test 3.66] Neovim TOC sidebar quick filter")
+local filter_buf = vim.api.nvim_create_buf(true, false)
+vim.bo[filter_buf].filetype = "markdown"
+vim.api.nvim_buf_set_lines(filter_buf, 0, -1, false, {
+  "# System Overview",
+  "## Authentication & JWT Tokens",
+  "### Token Refresh Flow",
+  "## Database Schema",
+  "## Deployment Runbook",
+})
+vim.api.nvim_set_current_buf(filter_buf)
+toc_sidebar.open({ focus_sidebar = true })
+assert_eq(#toc_sidebar.get_visible_items(), 5, "All 5 headings visible before filtering")
+toc_sidebar.set_filter("token")
+assert_eq(toc_sidebar.get_filter(), "token", "get_filter() returns active query")
+assert_eq(#toc_sidebar.get_visible_items(), 2, "Filter 'token' matches 2 headings")
+local f_hdr = vim.api.nvim_buf_get_lines(toc_sidebar.get_buf(), 0, 1, false)[1]
+assert_true(f_hdr:find("Filter: token (2/5)", 1, true) ~= nil, "Header displays active filter and match count")
+toc_sidebar.set_filter("auth jwt")
+assert_eq(#toc_sidebar.get_visible_items(), 1, "Multi-token filter 'auth jwt' narrows to 1 heading")
+toc_sidebar.set_filter("nonexistent")
+assert_eq(#toc_sidebar.get_visible_items(), 0, "Unmatched filter yields 0 visible items")
+local empty_line = vim.api.nvim_buf_get_lines(toc_sidebar.get_buf(), 2, 3, false)[1]
+assert_true(empty_line:find("No matching headings", 1, true) ~= nil, "Shows empty state when no headings match")
+toc_sidebar.clear_filter()
+assert_eq(toc_sidebar.get_filter(), "", "clear_filter() resets active query")
+assert_eq(#toc_sidebar.get_visible_items(), 5, "All 5 headings restored after clearing filter")
+toc_sidebar.close()
+vim.api.nvim_set_current_buf(bufnr)
 
 -- [Test 3.7] Browser-only mode (full-window in-Neovim browser + toggle editor split + safe close)
 print("\n[Test 3.7] Browser-only mode (full-window in-Neovim browser)")
