@@ -283,6 +283,7 @@ M.defaults = {
   web_preview = {
     port = 0,                    -- 0 = auto-pick available localhost port
     open_in = "external",        -- "external" (OS browser with crisp HiDPI vector SVGs) | "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split preview)
+    layout = "centered",         -- "centered" (1120px reading column) | "wide" (1480px) | "full" (100% full screen width)
     terminal_browser = "auto",   -- "auto" (detect carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
     split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float" | "only" (browser-only full window)

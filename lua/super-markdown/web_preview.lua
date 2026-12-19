@@ -748,6 +748,68 @@ end
 local cached_state_key = nil
 local cached_state_json = nil
 
+local LAYOUT_ALIASES = {
+  center = "centered",
+  centered = "centered",
+  default = "centered",
+  wide = "wide",
+  full = "full",
+  fullscreen = "full",
+  ["full-width"] = "full",
+  full_width = "full",
+}
+
+local function normalize_layout(mode)
+  if type(mode) ~= "string" then
+    return nil
+  end
+  return LAYOUT_ALIASES[vim.trim(mode):lower()]
+end
+
+--- Get the active web preview page layout ("centered" | "wide" | "full")
+--- @return string
+function M.get_layout()
+  local web_cfg = (config.options and config.options.web_preview) or {}
+  return normalize_layout(web_cfg.layout) or "centered"
+end
+
+--- Set or cycle web_preview.layout ("centered" | "wide" | "full")
+--- @param mode? string
+--- @param opts? table { silent?: boolean }
+--- @return string active_layout
+function M.set_layout(mode, opts)
+  opts = opts or {}
+  config.options.web_preview = config.options.web_preview or {}
+  local cur = M.get_layout()
+  local next_layout
+  if not mode or mode == "" or mode == "cycle" or mode == "toggle" then
+    local order = { "centered", "wide", "full" }
+    local idx = 1
+    for i, m in ipairs(order) do
+      if m == cur then
+        idx = i
+        break
+      end
+    end
+    next_layout = order[(idx % #order) + 1]
+  else
+    next_layout = normalize_layout(mode)
+    if not next_layout then
+      if not opts.silent then
+        vim.notify("SuperMarkdown: Invalid web preview layout '" .. tostring(mode) .. "' (use: centered, wide, full)", vim.log.levels.WARN)
+      end
+      return cur
+    end
+  end
+  config.options.web_preview.layout = next_layout
+  cached_state_key = nil
+  cached_state_json = nil
+  if not opts.silent then
+    vim.notify("SuperMarkdown: Web Preview Layout ➔ " .. next_layout, vim.log.levels.INFO)
+  end
+  return next_layout
+end
+
 local function get_state_payload()
   local bufnr = active_buf
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
@@ -756,12 +818,13 @@ local function get_state_payload()
 
   local tick = (bufnr and vim.api.nvim_buf_is_valid(bufnr)) and vim.api.nvim_buf_get_changedtick(bufnr) or 0
   local theme = vim.o.background == "light" and "light" or "dark"
+  local layout = M.get_layout()
   local ok_diff, spec_diff = pcall(require, "super-markdown.spec.diff")
   local diff_base = (ok_diff and bufnr and vim.api.nvim_buf_is_valid(bufnr) and spec_diff.get_base_mode and spec_diff.get_base_mode(bufnr)) or "HEAD"
   local diff_gen = (ok_diff and spec_diff.get_cache_generation and spec_diff.get_cache_generation()) or 0
 
-  -- Fast-path: 700ms browser polls return cached JSON in O(1) when buffer/cursor/diff/theme haven't changed
-  local state_key = string.format("%d:%d:%d:%d:%s:%d:%s", bufnr or 0, active_version or 0, tick, active_cursor_line or 1, diff_base, diff_gen, theme)
+  -- Fast-path: 700ms browser polls return cached JSON in O(1) when buffer/cursor/diff/theme/layout haven't changed
+  local state_key = string.format("%d:%d:%d:%d:%s:%d:%s:%s", bufnr or 0, active_version or 0, tick, active_cursor_line or 1, diff_base, diff_gen, theme, layout)
   if cached_state_json and cached_state_key == state_key then
     return cached_state_json
   end
@@ -828,6 +891,7 @@ local function get_state_payload()
     tick = tick,
     filename = filename,
     theme = theme,
+    layout = layout,
     cursor_line = active_cursor_line,
     total_lines = math.max(1, #lines),
     markdown = table.concat(lines, "\n"),
@@ -844,7 +908,9 @@ end
 
 --- Build the standalone HTML page with Mermaid.js + Marked + Color Syntax Highlighting + Spec Callouts + Branch Diff Focus
 function M._build_html()
-  return [[<!DOCTYPE html>
+  local default_layout = M.get_layout()
+  local body_class = default_layout == "full" and "layout-full wide" or ("layout-" .. default_layout)
+  local tpl = [[<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -985,7 +1051,7 @@ function M._build_html()
       font-size: 17px;
       line-height: 1.75;
     }
-    .layout { display: flex; min-height: calc(100vh - 46px); }
+    .layout { display: flex; width: 100%; min-height: calc(100vh - 46px); }
     #toc-sidebar {
       width: 240px;
       flex-shrink: 0;
@@ -1012,8 +1078,49 @@ function M._build_html()
     }
     #toc-sidebar a:hover { background: var(--bg); color: var(--accent); }
     button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    main { flex: 1; max-width: 1120px; margin: 0 auto; padding: 28px 32px 80px; min-width: 0; transition: max-width 0.15s ease; }
-    body.wide main { max-width: 96vw; }
+    .layout-switch {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px;
+      gap: 1px;
+    }
+    .layout-switch button {
+      border: none;
+      border-radius: 4px;
+      padding: 3px 8px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.25;
+    }
+    .layout-switch button:hover {
+      color: var(--fg);
+      background: var(--surface);
+    }
+    .layout-switch button.active {
+      background: var(--accent);
+      color: var(--bg);
+      font-weight: 600;
+    }
+    main {
+      flex: 1;
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 32px 80px;
+      min-width: 0;
+      transition: max-width 0.15s ease, padding 0.15s ease;
+    }
+    body.layout-wide main { max-width: 1480px; }
+    body.layout-full main,
+    body.wide main {
+      max-width: none;
+      margin: 0;
+      padding: 24px 28px 80px;
+    }
     article img {
       max-width: 100%;
       height: auto;
@@ -1228,7 +1335,7 @@ function M._build_html()
     #modal-close { font-size: 13px; padding: 4px 12px; }
   </style>
 </head>
-<body>
+<body class="{{BODY_CLASS}}" data-default-layout="{{DEFAULT_LAYOUT}}">
   <header>
     <div class="title"><span class="dot"></span><span id="filename">SuperMarkdown</span></div>
     <form id="addr-form" onsubmit="navigateAddressBar(event)">
@@ -1244,7 +1351,11 @@ function M._build_html()
       <button id="btn-toc" onclick="toggleToc()">TOC</button>
       <button id="btn-sync" class="active" onclick="toggleSync()">Sync</button>
       <button id="btn-serif" onclick="toggleSerif()">Aa</button>
-      <button id="btn-wide" onclick="toggleWide()" title="Toggle full-width layout">Wide</button>
+      <div class="layout-switch" id="layout-switch" role="group" aria-label="Page width layout">
+        <button type="button" id="btn-layout-centered" class="{{ACTIVE_CENTERED}}" data-layout="centered" onclick="setLayout('centered')" title="Centered reading layout (1120px)">Center</button>
+        <button type="button" id="btn-layout-wide" class="{{ACTIVE_WIDE}}" data-layout="wide" onclick="setLayout('wide')" title="Wide reading layout (1480px)">Wide</button>
+        <button type="button" id="btn-layout-full" class="{{ACTIVE_FULL}}" data-layout="full" onclick="setLayout('full')" title="Full screen width layout (100%)">Full</button>
+      </div>
       <button id="btn-diff" onclick="toggleDiff()">Git Diff</button>
       <button id="btn-theme" onclick="toggleTheme()">Theme</button>
       <button id="btn-close" onclick="closePreview()" title="Close browser preview">✕ Close</button>
@@ -1508,10 +1619,102 @@ function M._build_html()
       }
     }
 
+    const VALID_LAYOUTS = new Set(["centered", "wide", "full"]);
+    const LAYOUT_STORAGE_KEY = "super-markdown-layout";
+    const LAYOUT_SERVER_STORAGE_KEY = "super-markdown-layout-server";
+    let currentLayout = normalizeLayout(document.body.dataset.defaultLayout || "centered");
+    let lastServerLayout = null;
+    let mermaidRefitTimer = null;
+
+    function normalizeLayout(mode) {
+      const m = String(mode || "").trim().toLowerCase();
+      if (m === "center" || m === "centered" || m === "default") return "centered";
+      if (m === "wide") return "wide";
+      if (m === "full" || m === "fullscreen" || m === "full-width" || m === "full_width") return "full";
+      return "centered";
+    }
+
+    function readStorage(key) {
+      try { return window.localStorage ? window.localStorage.getItem(key) : null; } catch (_) { return null; }
+    }
+
+    function writeStorage(key, val) {
+      try { if (window.localStorage) window.localStorage.setItem(key, val); } catch (_) {}
+    }
+
+    function refitAllMermaidDiagrams() {
+      document.querySelectorAll(".mermaid-wrap").forEach((wrap) => {
+        if (typeof wrap._refitMermaid === "function" && !wrap.dataset.manualZoom) {
+          wrap._refitMermaid();
+        }
+      });
+    }
+
+    function scheduleMermaidRefit() {
+      if (mermaidRefitTimer) clearTimeout(mermaidRefitTimer);
+      requestAnimationFrame(() => refitAllMermaidDiagrams());
+      mermaidRefitTimer = setTimeout(() => refitAllMermaidDiagrams(), 180);
+    }
+
+    function applyLayout(mode) {
+      const next = normalizeLayout(mode);
+      currentLayout = next;
+      document.body.classList.remove("layout-centered", "layout-wide", "layout-full", "wide");
+      document.body.classList.add("layout-" + next);
+      if (next === "full") document.body.classList.add("wide");
+      document.querySelectorAll("#layout-switch button[data-layout]").forEach((btn) => {
+        const isActive = btn.dataset.layout === next;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+      scheduleMermaidRefit();
+      return next;
+    }
+
+    function setLayout(mode, opts) {
+      const options = opts || {};
+      const next = applyLayout(mode);
+      if (options.save !== false) {
+        writeStorage(LAYOUT_STORAGE_KEY, next);
+      }
+      if (options.persistToServer !== false) {
+        lastServerLayout = next;
+        fetch("/api/layout?mode=" + encodeURIComponent(next), { method: "POST", cache: "no-store" }).catch(() => {});
+      }
+      return next;
+    }
+
+    function syncLayoutFromServer(serverLayoutRaw) {
+      if (!serverLayoutRaw) return;
+      const serverLayout = normalizeLayout(serverLayoutRaw);
+      if (lastServerLayout === null) {
+        const savedUser = readStorage(LAYOUT_STORAGE_KEY);
+        const savedServer = readStorage(LAYOUT_SERVER_STORAGE_KEY);
+        if (!savedUser || !VALID_LAYOUTS.has(savedUser)) {
+          applyLayout(serverLayout);
+          writeStorage(LAYOUT_SERVER_STORAGE_KEY, serverLayout);
+        } else if (savedServer && savedServer !== serverLayout) {
+          applyLayout(serverLayout);
+          writeStorage(LAYOUT_STORAGE_KEY, serverLayout);
+          writeStorage(LAYOUT_SERVER_STORAGE_KEY, serverLayout);
+        } else {
+          applyLayout(savedUser);
+          writeStorage(LAYOUT_SERVER_STORAGE_KEY, serverLayout);
+        }
+        lastServerLayout = serverLayout;
+      } else if (serverLayout !== lastServerLayout) {
+        lastServerLayout = serverLayout;
+        applyLayout(serverLayout);
+        writeStorage(LAYOUT_STORAGE_KEY, serverLayout);
+        writeStorage(LAYOUT_SERVER_STORAGE_KEY, serverLayout);
+      }
+    }
+
     function toggleToc() {
       const el = document.getElementById("toc-sidebar");
       el.classList.toggle("open");
       document.getElementById("btn-toc").classList.toggle("active", el.classList.contains("open"));
+      scheduleMermaidRefit();
     }
     function toggleSync() {
       syncEnabled = !syncEnabled;
@@ -1522,9 +1725,20 @@ function M._build_html()
       document.getElementById("btn-serif").classList.toggle("active", document.body.classList.contains("serif"));
     }
     function toggleWide() {
-      document.body.classList.toggle("wide");
-      document.getElementById("btn-wide").classList.toggle("active", document.body.classList.contains("wide"));
+      return setLayout(currentLayout === "full" ? "centered" : "full");
     }
+
+    (function initLayout() {
+      const defaultLayout = normalizeLayout(document.body.dataset.defaultLayout || "centered");
+      const savedUser = readStorage(LAYOUT_STORAGE_KEY);
+      const savedServer = readStorage(LAYOUT_SERVER_STORAGE_KEY);
+      if (savedUser && VALID_LAYOUTS.has(savedUser) && (!savedServer || savedServer === defaultLayout)) {
+        applyLayout(savedUser);
+      } else {
+        applyLayout(defaultLayout);
+      }
+      window.addEventListener("resize", scheduleMermaidRefit);
+    })();
     function navigateAddressBar(e) {
       if (e) e.preventDefault();
       const input = document.getElementById("addr-bar");
@@ -1999,14 +2213,20 @@ function M._build_html()
             lbl.textContent = `${Math.round(inlineZoom * 100)}%`;
           };
 
-          btnOut.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom / 1.25); };
-          btnIn.onclick = (e) => { e.stopPropagation(); setInlineZoom(inlineZoom * 1.25); };
-          btnFit.onclick = (e) => {
-            e.stopPropagation();
+          const fitInlineDiagram = () => {
             const cw = Math.max(320, viewport.clientWidth - 40);
             setInlineZoom(computeFitZoom(baseW, baseH, cw, maxInlineH, 1.5));
           };
-          btn100.onclick = (e) => { e.stopPropagation(); setInlineZoom(1.0); };
+          wrap._refitMermaid = fitInlineDiagram;
+
+          btnOut.onclick = (e) => { e.stopPropagation(); wrap.dataset.manualZoom = "1"; setInlineZoom(inlineZoom / 1.25); };
+          btnIn.onclick = (e) => { e.stopPropagation(); wrap.dataset.manualZoom = "1"; setInlineZoom(inlineZoom * 1.25); };
+          btnFit.onclick = (e) => {
+            e.stopPropagation();
+            delete wrap.dataset.manualZoom;
+            fitInlineDiagram();
+          };
+          btn100.onclick = (e) => { e.stopPropagation(); wrap.dataset.manualZoom = "1"; setInlineZoom(1.0); };
           btnSaveSvg.onclick = (e) => { e.stopPropagation(); downloadSvgElement(svgEl, `diagram-${mmdOrdinal}`); };
           btnSource.onclick = (e) => {
             e.stopPropagation();
@@ -2040,6 +2260,7 @@ function M._build_html()
         const diffCount = (data.diff_hunks || []).length;
         const key = `${data.filename}:${data.version}:${data.tick}:${userTheme || data.theme}:${diffBase}:${diffCount}`;
         syncBranchSelector(data.diff_branches || [], diffBase);
+        syncLayoutFromServer(data.layout);
         if (key !== lastKey) {
           lastKey = key;
           lastDiffBase = diffBase;
@@ -2068,6 +2289,13 @@ function M._build_html()
   </script>
 </body>
 </html>]]
+
+  return (tpl
+    :gsub("{{BODY_CLASS}}", body_class)
+    :gsub("{{DEFAULT_LAYOUT}}", default_layout)
+    :gsub("{{ACTIVE_CENTERED}}", default_layout == "centered" and "active" or "")
+    :gsub("{{ACTIVE_WIDE}}", default_layout == "wide" and "active" or "")
+    :gsub("{{ACTIVE_FULL}}", default_layout == "full" and "active" or ""))
 end
 
 local function http_response(status, content_type, body)
@@ -2089,6 +2317,9 @@ end
 function M.start(bufnr, opts)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   opts = opts or {}
+  if opts.layout then
+    M.set_layout(opts.layout, { silent = true })
+  end
   active_buf = bufnr
   active_version = active_version + 1
 
@@ -2284,6 +2515,24 @@ function M.start(bufnr, opts)
             active_version = active_version + 1
           end
           resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, base_ref = ref }))
+        elseif path == "/api/layout" then
+          local mode_enc = (query or ""):match("mode=([^&]+)")
+          local mode = url_decode(mode_enc)
+          if mode == "" and req_body ~= "" then
+            local ok_j, parsed = pcall(vim.json.decode, req_body)
+            if ok_j and type(parsed) == "table" and type(parsed.layout or parsed.mode) == "string" then
+              mode = parsed.layout or parsed.mode
+            else
+              mode = vim.trim(req_body)
+            end
+          end
+          local normalized = normalize_layout(mode)
+          if normalized then
+            local active_layout = M.set_layout(normalized, { silent = true })
+            resp = http_response("200 OK", "application/json", vim.fn.json_encode({ ok = true, layout = active_layout }))
+          else
+            resp = http_response("400 Bad Request", "application/json", vim.fn.json_encode({ ok = false, error = "Invalid layout (use: centered, wide, full)" }))
+          end
         elseif path == "/api/close" then
           resp = http_response("200 OK", "application/json", '{"closed":true}')
           vim.schedule(function()

@@ -88,7 +88,7 @@ Choose between the **built-in native Neovim split preview** and a **full Chromiu
   - **In-Neovim `:terminal` Split (`open_in = "nvim"` or `:SuperMarkdown web_nvim`)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
   - **Browser-Only Mode (`<leader>mO` / `:SuperMarkdown web_only` / `split = "only"`)**: Opens the in-Neovim Carbonyl browser full-window (hiding the editor split) for pure browser reading inside Neovim; press `e` or `o` in Normal mode to bring the editor split back, or `q` to close and return to your Markdown buffer.
   - **Built-in Split Fallback (`open_in = "builtin"`)**: Routes web preview commands directly to the native Neovim split preview pane.
-  - **Runtime Mode Switching**: Switch on the fly with `:SuperMarkdown web_mode [nvim|builtin|external|cycle]`, or invoke a specific target with `:SuperMarkdown web_nvim`, `:SuperMarkdown web_external`, or `:SuperMarkdown preview_builtin`.
+  - **Runtime Mode & Layout Switching**: Switch preview target on the fly with `:SuperMarkdown web_mode [nvim|builtin|external|cycle]`, or switch page width between **Center** (1120px), **Wide** (1480px), and **Full** (100% full screen width) directly in the browser toolbar or via `:SuperMarkdown web_layout [centered|wide|full|cycle]`.
   - **VS Code Handoff (`<leader>mC` / `:SuperMarkdown vscode`)**: Opens the current Markdown file in VS Code at your exact cursor `line:col`.
 
 ### 5. High-Speed TOC Viewer with Telescope Search
@@ -261,6 +261,7 @@ As markdowns have become the **new executable code for specifications written by
     },
     web_preview = {
       open_in = "external",      -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl in Neovim split) | "builtin" (native Neovim split)
+      layout = "centered",       -- "centered" (1120px reading column) | "wide" (1480px) | "full" (100% full screen width)
       terminal_browser = "auto", -- "auto" (detects carbonyl) | binary name or path
       terminal_browser_args = {},-- e.g. { "--fps=30", "--zoom=100" }
       split = "vsplit",          -- "vsplit" | "split" | "tab" | "float" | "only" (browser-only full window)
@@ -310,6 +311,7 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 | Normal | — | `:SuperMarkdown web_nvim` | Open full browser (Carbonyl) inside a Neovim `:terminal` split |
 | Normal | — | `:SuperMarkdown web_external` | Open live browser preview in an external OS browser window |
 | Normal | — | `:SuperMarkdown web_mode [nvim\|builtin\|external\|cycle]` | Switch or cycle `web_preview.open_in` at runtime |
+| Normal | — | `:SuperMarkdown web_layout [centered\|wide\|full\|cycle]` | Switch or cycle browser preview width layout (`centered` / `wide` / `full`) |
 | Normal | — | `:SuperMarkdown web_stop` | Stop live web preview server and close in-Neovim browser split |
 | Normal | `<leader>mC` | `:SuperMarkdown vscode` | Open current Markdown file in VS Code at cursor `line:col` |
 | Normal | `<leader>mV` | `:SuperMarkdown reader` | Open Reader Mode (preview pane + TOC sidebar, hide editor) |
@@ -439,6 +441,7 @@ require("super-markdown").setup({
   web_preview = {
     port = 0,                    -- 0 = auto-pick available localhost port
     open_in = "external",        -- "external" (OS browser with HiDPI vector SVGs) | "nvim" (Carbonyl full browser in Neovim split) | "builtin" (native Neovim split)
+    layout = "centered",         -- "centered" (1120px reading column) | "wide" (1480px) | "full" (100% full screen width)
     terminal_browser = "auto",   -- "auto" (detects carbonyl) | binary name or path
     terminal_browser_args = {},  -- extra CLI args passed to terminal browser (e.g. { "--fps=30", "--zoom=100" })
     split = "vsplit",            -- "vsplit" (right split) | "split" (bottom split) | "tab" | "float"

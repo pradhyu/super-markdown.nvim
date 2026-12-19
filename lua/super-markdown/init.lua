@@ -453,6 +453,7 @@ M.web_preview_only = web_preview.start_only
 M.web_preview_toggle_only = web_preview.toggle_only
 M.web_preview_external = web_preview.start_external
 M.web_preview_mode = web_preview.set_open_in
+M.web_preview_layout = web_preview.set_layout
 M.web_preview_close = web_preview.close_terminal
 M.web_preview_stop = web_preview.stop
 M.web_preview_toggle = web_preview.toggle

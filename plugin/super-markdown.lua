@@ -20,6 +20,7 @@ local subcommands = {
   browser_only = function() require("super-markdown").web_preview_only() end,
   web_external = function() require("super-markdown").web_preview_external() end,
   web_mode = function(args) require("super-markdown").web_preview_mode(args and args[2]) end,
+  web_layout = function(args) require("super-markdown").web_preview_layout(args and args[2]) end,
   vellum = function() require("super-markdown").web_preview_side() end,
   web_stop = function() require("super-markdown").web_preview_stop() end,
   web_close = function() require("super-markdown").web_preview_stop() end,
@@ -308,6 +309,15 @@ end, {
         return matches
       elseif sub == "web_mode" then
         local opts = { "nvim", "builtin", "external", "cycle" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "web_layout" then
+        local opts = { "centered", "wide", "full", "cycle" }
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then
