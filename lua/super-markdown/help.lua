@@ -135,6 +135,7 @@ local function build_sections(context)
       { "zm / zr", "Fold more / Fold less" },
       { "z / Z", "Toggle scroll target: Top (zt) ↔ Center (zz)" },
       { "S / H / L", "Flip sidebar side / Move Left / Move Right" },
+      { "> / < / =", "Widen / Narrow / Reset TOC sidebar width" },
       { "e", "Toggle Editor split visibility" },
       { "a / " .. k_auto, "Toggle Interval Auto-Refresh" },
       { "r", "Force refresh & reload from disk" },

@@ -1053,7 +1053,9 @@ function M._build_html()
     }
     .layout { display: flex; width: 100%; min-height: calc(100vh - 46px); }
     #toc-sidebar {
-      width: 240px;
+      width: var(--toc-width, 240px);
+      min-width: 160px;
+      max-width: 65vw;
       flex-shrink: 0;
       border-right: 1px solid var(--border);
       background: var(--surface);
@@ -1066,6 +1068,31 @@ function M._build_html()
       display: none;
     }
     #toc-sidebar.open { display: block; }
+    #toc-resizer {
+      display: none;
+      width: 6px;
+      margin-left: -3px;
+      margin-right: -3px;
+      flex-shrink: 0;
+      cursor: col-resize;
+      position: sticky;
+      top: 46px;
+      height: calc(100vh - 46px);
+      z-index: 15;
+      background: transparent;
+      transition: background 0.12s ease;
+    }
+    #toc-sidebar.open + #toc-resizer { display: block; }
+    #toc-resizer:hover,
+    #toc-resizer.dragging,
+    #toc-resizer:focus-visible {
+      background: var(--accent);
+      outline: none;
+    }
+    body.resizing-toc {
+      cursor: col-resize;
+      user-select: none;
+    }
     #toc-sidebar a {
       display: block;
       padding: 4px 8px;
@@ -1363,6 +1390,7 @@ function M._build_html()
   </header>
   <div class="layout">
     <aside id="toc-sidebar"></aside>
+    <div id="toc-resizer" role="separator" aria-orientation="vertical" aria-label="Resize TOC sidebar" tabindex="0" title="Drag to resize TOC (double-click to reset)"></div>
     <main>
       <div id="changes-focus-banner"></div>
       <section id="diff-panel"></section>
@@ -1622,6 +1650,8 @@ function M._build_html()
     const VALID_LAYOUTS = new Set(["centered", "wide", "full"]);
     const LAYOUT_STORAGE_KEY = "super-markdown-layout";
     const LAYOUT_SERVER_STORAGE_KEY = "super-markdown-layout-server";
+    const TOC_WIDTH_STORAGE_KEY = "super-markdown-toc-width";
+    const DEFAULT_TOC_WIDTH = 240;
     let currentLayout = normalizeLayout(document.body.dataset.defaultLayout || "centered");
     let lastServerLayout = null;
     let mermaidRefitTimer = null;
@@ -1738,6 +1768,108 @@ function M._build_html()
         applyLayout(defaultLayout);
       }
       window.addEventListener("resize", scheduleMermaidRefit);
+    })();
+
+    function clampTocWidth(px) {
+      const n = Number(px);
+      if (!Number.isFinite(n)) return DEFAULT_TOC_WIDTH;
+      const vw = window.innerWidth || 1280;
+      const maxW = Math.max(240, Math.min(680, Math.floor(vw * 0.55)));
+      return Math.max(160, Math.min(maxW, Math.round(n)));
+    }
+
+    function setTocWidth(px, opts) {
+      const options = opts || {};
+      const w = clampTocWidth(px);
+      document.documentElement.style.setProperty("--toc-width", w + "px");
+      const tocEl = document.getElementById("toc-sidebar");
+      if (tocEl) tocEl.style.width = w + "px";
+      const resizer = document.getElementById("toc-resizer");
+      if (resizer) {
+        resizer.setAttribute("aria-valuemin", "160");
+        resizer.setAttribute("aria-valuemax", "680");
+        resizer.setAttribute("aria-valuenow", String(w));
+      }
+      if (options.save !== false) {
+        writeStorage(TOC_WIDTH_STORAGE_KEY, String(w));
+      }
+      if (options.refit !== false) {
+        scheduleMermaidRefit();
+      }
+      return w;
+    }
+
+    (function setupTocResizer() {
+      const tocEl = document.getElementById("toc-sidebar");
+      const resizer = document.getElementById("toc-resizer");
+      const savedW = readStorage(TOC_WIDTH_STORAGE_KEY);
+      if (savedW) {
+        setTocWidth(parseInt(savedW, 10), { save: false, refit: false });
+      }
+      if (!tocEl || !resizer) return;
+
+      let dragging = false;
+      let startX = 0;
+      let startW = DEFAULT_TOC_WIDTH;
+
+      const startDrag = (clientX) => {
+        dragging = true;
+        startX = clientX;
+        startW = tocEl.getBoundingClientRect().width || parseInt(tocEl.style.width, 10) || DEFAULT_TOC_WIDTH;
+        document.body.classList.add("resizing-toc");
+        resizer.classList.add("dragging");
+      };
+
+      const onMove = (clientX) => {
+        if (!dragging) return;
+        setTocWidth(startW + (clientX - startX), { save: false });
+      };
+
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        document.body.classList.remove("resizing-toc");
+        resizer.classList.remove("dragging");
+        const finalW = tocEl.getBoundingClientRect().width || parseInt(tocEl.style.width, 10) || DEFAULT_TOC_WIDTH;
+        setTocWidth(finalW, { save: true, refit: true });
+      };
+
+      resizer.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        startDrag(e.clientX);
+      });
+      window.addEventListener("mousemove", (e) => onMove(e.clientX));
+      window.addEventListener("mouseup", endDrag);
+
+      resizer.addEventListener("touchstart", (e) => {
+        if (!e.touches || !e.touches[0]) return;
+        e.preventDefault();
+        startDrag(e.touches[0].clientX);
+      }, { passive: false });
+      window.addEventListener("touchmove", (e) => {
+        if (!dragging || !e.touches || !e.touches[0]) return;
+        onMove(e.touches[0].clientX);
+      }, { passive: true });
+      window.addEventListener("touchend", endDrag);
+
+      resizer.addEventListener("dblclick", () => {
+        setTocWidth(DEFAULT_TOC_WIDTH, { save: true, refit: true });
+      });
+
+      resizer.addEventListener("keydown", (e) => {
+        const cur = parseInt(tocEl.style.width, 10) || tocEl.getBoundingClientRect().width || DEFAULT_TOC_WIDTH;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          setTocWidth(cur + 16, { save: true, refit: true });
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          setTocWidth(cur - 16, { save: true, refit: true });
+        } else if (e.key === "Home" || e.key === "0") {
+          e.preventDefault();
+          setTocWidth(DEFAULT_TOC_WIDTH, { save: true, refit: true });
+        }
+      });
     })();
     function navigateAddressBar(e) {
       if (e) e.preventDefault();

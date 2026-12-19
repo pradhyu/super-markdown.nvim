@@ -64,6 +64,8 @@ local subcommands = {
   toc = function() require("super-markdown").toc() end,
   toc_sidebar = function(args) require("super-markdown").toc_sidebar(args and args[2]) end,
   toc_sidebar_pos = function(args) require("super-markdown").toc_sidebar_pos(args and args[2]) end,
+  toc_width = function(args) require("super-markdown").toc_sidebar_width(args and args[2]) end,
+  toc_sidebar_width = function(args) require("super-markdown").toc_sidebar_width(args and args[2]) end,
   toc_top = function(args) require("super-markdown").set_scroll_to_top(args and args[2]) end,
   scroll_to_top = function(args) require("super-markdown").set_scroll_to_top(args and args[2]) end,
   sticky = function(args) require("super-markdown").sticky_toggle(args and args[2]) end,
@@ -222,6 +224,15 @@ end, {
       local sub = words[2]
       if sub == "toc_sidebar" or sub == "toc_sidebar_pos" or sub == "reader" or sub == "reader_mode" or sub == "preview_only" then
         local opts = { "left", "right", "flip" }
+        local matches = {}
+        for _, opt in ipairs(opts) do
+          if vim.startswith(opt, words[3] or "") then
+            table.insert(matches, opt)
+          end
+        end
+        return matches
+      elseif sub == "toc_width" or sub == "toc_sidebar_width" then
+        local opts = { "reset", "28", "36", "48", "60", "+4", "-4" }
         local matches = {}
         for _, opt in ipairs(opts) do
           if vim.startswith(opt, words[3] or "") then

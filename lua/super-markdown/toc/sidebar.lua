@@ -113,6 +113,82 @@ function M.get_position()
   return current_pos or ((config.options.toc and config.options.toc.sidebar and config.options.toc.sidebar.position) or "right")
 end
 
+local function clamp_sidebar_width(w)
+  local max_w = math.max(24, math.floor((vim.o.columns or 120) * 0.6))
+  return math.max(20, math.min(max_w, math.floor(w)))
+end
+
+function M.get_width()
+  sync_active_sidebar_tab()
+  if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+    local ok_w, w = pcall(vim.api.nvim_win_get_width, sidebar_win)
+    if ok_w and type(w) == "number" and w > 0 then
+      return w
+    end
+  end
+  local s_opts = (config.options and config.options.toc and config.options.toc.sidebar) or {}
+  return s_opts.width or 36
+end
+
+local function update_sidebar_divider()
+  if not (sidebar_buf and vim.api.nvim_buf_is_valid(sidebar_buf)) then
+    return
+  end
+  local line_count = vim.api.nvim_buf_line_count(sidebar_buf)
+  if line_count < 2 then
+    return
+  end
+  local div_w = math.max(20, M.get_width())
+  local div_line = string.rep("─", div_w)
+  local cur_div = vim.api.nvim_buf_get_lines(sidebar_buf, 1, 2, false)[1]
+  if cur_div == div_line then
+    return
+  end
+  local was_mod = vim.bo[sidebar_buf].modifiable
+  vim.bo[sidebar_buf].modifiable = true
+  pcall(vim.api.nvim_buf_set_lines, sidebar_buf, 1, 2, false, { div_line })
+  vim.bo[sidebar_buf].modifiable = was_mod
+end
+
+function M.set_width(width_arg, opts)
+  opts = opts or {}
+  config.options.toc = config.options.toc or {}
+  config.options.toc.sidebar = config.options.toc.sidebar or {}
+  local default_w = (config.defaults and config.defaults.toc and config.defaults.toc.sidebar and config.defaults.toc.sidebar.width) or 36
+
+  local target
+  if width_arg == nil or width_arg == "" or width_arg == "reset" or width_arg == "default" then
+    target = default_w
+  elseif type(width_arg) == "string" and (width_arg:match("^%+%d+$") or width_arg:match("^%-%d+$")) then
+    return M.resize(tonumber(width_arg), opts)
+  else
+    local parsed = tonumber(width_arg)
+    if not parsed then
+      if not opts.silent then
+        vim.notify("SuperMarkdown: Invalid TOC width '" .. tostring(width_arg) .. "' (use a number, +N, -N, or 'reset')", vim.log.levels.WARN)
+      end
+      return M.get_width()
+    end
+    target = parsed
+  end
+
+  target = clamp_sidebar_width(target)
+  config.options.toc.sidebar.width = target
+  if M.is_open() and sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+    pcall(vim.api.nvim_win_set_width, sidebar_win, target)
+    update_sidebar_divider()
+  end
+  if not opts.silent then
+    vim.notify(string.format("SuperMarkdown: TOC Sidebar width → %d cols", target), vim.log.levels.INFO)
+  end
+  return target
+end
+
+function M.resize(delta, opts)
+  delta = tonumber(delta) or 4
+  return M.set_width(M.get_width() + delta, opts)
+end
+
 function M.set_position(pos)
   config.options.toc = config.options.toc or {}
   config.options.toc.sidebar = config.options.toc.sidebar or {}
@@ -478,9 +554,10 @@ function M.refresh()
   end)
   local top_badge = M.is_scroll_to_top() and "Top(z)" or "Ctr(z)"
   local side_badge = (M.get_position() == "left") and ("[Left | " .. top_badge .. " | S→R" .. auto_badge .. " | ?]") or ("[Right | " .. top_badge .. " | S→L" .. auto_badge .. " | ?]")
+  local div_w = math.max(20, M.get_width())
   local lines = {
     " 󰲡 TOC " .. side_badge,
-    "────────────────────────────────────────",
+    string.rep("─", div_w),
   }
   if #visible_items == 0 then
     table.insert(lines, "  (No headings in document)")
@@ -866,6 +943,9 @@ function M.open(opts)
     set_keymap("S", function() M.set_position("toggle") end)
     set_keymap("H", function() M.set_position("left") end)
     set_keymap("L", function() M.set_position("right") end)
+    set_keymap(">", function() M.resize(4) end)
+    set_keymap("<", function() M.resize(-4) end)
+    set_keymap("=", function() M.set_width("reset") end)
     set_keymap("a", function()
       local ok_pp, pmod = pcall(require, "super-markdown.preview_pane")
       if ok_pp then
@@ -1009,6 +1089,25 @@ function M.open(opts)
     callback = function()
       sidebar_buf = nil
       M.close()
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinResized", {
+    group = global_augroup_id,
+    callback = function()
+      if not (M.is_open() and sidebar_win and vim.api.nvim_win_is_valid(sidebar_win)) then
+        return
+      end
+      local resized_wins = vim.v.event and vim.v.event.windows
+      if type(resized_wins) == "table" and not vim.tbl_contains(resized_wins, sidebar_win) then
+        return
+      end
+      local ok_w, new_w = pcall(vim.api.nvim_win_get_width, sidebar_win)
+      if ok_w and type(new_w) == "number" and new_w >= 10 then
+        config.options.toc = config.options.toc or {}
+        config.options.toc.sidebar = config.options.toc.sidebar or {}
+        config.options.toc.sidebar.width = new_w
+        update_sidebar_divider()
+      end
     end,
   })
   vim.api.nvim_create_autocmd("WinClosed", {

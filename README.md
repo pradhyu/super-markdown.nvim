@@ -83,7 +83,7 @@ Choose between the **built-in native Neovim split preview** and a **full Chromiu
   - **Toggle Editor Split (`<leader>me` / `:SuperMarkdown toggle_editor`)**: Hide or restore the editable source split.
   - **Interval Auto-Refresh (`<leader>ma` / `:SuperMarkdown auto_refresh`)**: Automatically reloads external / AI-agent file edits.
 - **Full Browser Live Preview Inside Neovim (`<leader>mW` / `<leader>mB` / `:SuperMarkdown web`)**:
-  - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible **TOC outline sidebar**, **Git Diff drawer**, light/dark theme toggle, and live cursor scroll sync.
+  - Built-in zero-dependency `libuv` HTTP server (`127.0.0.1`) rendering full Markdown, real **Mermaid.js SVGs** (with click-to-zoom modal), a collapsible & **drag-resizable TOC outline sidebar** (double-click divider to reset), **Git Diff drawer**, light/dark theme toggle, and live cursor scroll sync.
   - **External Browser Mode (`open_in = "external"`, default, or `:SuperMarkdown web_external`)**: Opens the live preview in your OS browser for true HiDPI vector Mermaid SVGs (or a chromeless side-by-side app window via `<leader>mB` / `:SuperMarkdown web_side`).
   - **In-Neovim `:terminal` Split (`open_in = "nvim"` or `:SuperMarkdown web_nvim`)**: Launches [Carbonyl](https://github.com/fathyb/carbonyl) (headless Chromium in the terminal) directly inside a Neovim split—no external browser window required. Press `<C-w>l` then `i` to scroll/click inside the browser, `e` / `o` in Normal mode to toggle **browser-only** vs side-by-side editor, or `q` / `:SuperMarkdown web_stop` to close.
   - **Browser-Only Mode (`<leader>mO` / `:SuperMarkdown web_only` / `split = "only"`)**: Opens the in-Neovim Carbonyl browser full-window (hiding the editor split) for pure browser reading inside Neovim; press `e` or `o` in Normal mode to bring the editor split back, or `q` to close and return to your Markdown buffer.
@@ -106,6 +106,7 @@ Choose between the **built-in native Neovim split preview** and a **full Chromiu
   - Live scrolling: moving up and down the sidebar automatically scrolls the markdown viewer to the highlighted section.
   - **Scroll-to-Top Positioning (`scroll_to_top = true`)**: When moving selection or jumping in the sidebar, places the target heading right at the top of the viewing screen (`zt`) instead of centering it (`zz`), so you can read downward from the section header immediately.
   - **Instant Top/Center Toggle (`z` / `Z` in sidebar or `<leader>mzT`)**: Toggle between Top (`zt`) and Center (`zz`) positioning on the fly. The active mode is displayed in the sidebar banner (`Top(z)` ↔ `Ctr(z)`).
+  - **Resizable Width**: Press `>` / `<` / `=` inside the TOC sidebar (or drag the split border / run `:SuperMarkdown toc_width [cols|+N|-N|reset]`) to widen, narrow, or reset the sidebar width; changes persist for the session.
   - Pressing `<CR>` jumps to the selected heading and switches focus directly to the markdown viewer.
 
 ### 6. Sticky Stacked Headers (Pinned Section Context)
@@ -319,6 +320,7 @@ If you have cloned the repository locally to `~/git/super-markdown.nvim`:
 | Normal | `<leader>ma` | `:SuperMarkdown auto_refresh` | Toggle live background auto-refresh in preview |
 | Normal | `<leader>mo` | `:SuperMarkdown toc` | Open Table of Contents (Telescope / Picker) |
 | Normal | `<leader>ms` | `:SuperMarkdown toc_sidebar` | Toggle TOC outline sidebar |
+| Normal | — | `:SuperMarkdown toc_width [cols\|+N\|-N\|reset]` | Resize or reset TOC sidebar width (also `>` / `<` / `=` inside sidebar) |
 | Normal | `<leader>mp` | `:SuperMarkdown mermaid` | Preview Mermaid diagram under cursor |
 | Normal | `<leader>mm` | `:SuperMarkdown mermaid_toggle` | Toggle/cycle Mermaid renderer on the fly (Termaid ↔ Internal ↔ MMDC PNG) |
 | Normal | — | `:SuperMarkdown mermaid_renderer [auto\|termaid\|internal\|mmdc]` | Switch Mermaid renderer engine (opens interactive picker if no argument) |
